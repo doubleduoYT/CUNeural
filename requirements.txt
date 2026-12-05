@@ -1,0 +1,5 @@
+numpy>=1.26
+gymnasium>=1.0
+stable-baselines3>=2.3
+pytest>=8
+# ffmpeg/ffprobe binaries are required for cuneural.recording (system package)

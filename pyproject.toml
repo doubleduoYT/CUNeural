@@ -1,0 +1,16 @@
+[project]
+name = "cuneural"
+version = "0.0.1"
+description = "Reinforcement learning research for Casualties: Unknown (no game files included)"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.26", "gymnasium>=1.0"]
+
+[project.optional-dependencies]
+train = ["stable-baselines3>=2.3"]
+test = ["pytest>=8"]
+
+[tool.setuptools.packages.find]
+include = ["cuneural*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

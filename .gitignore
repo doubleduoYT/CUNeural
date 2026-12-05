@@ -1,0 +1,20 @@
+# Never commit game files, private archives, credentials or run outputs.
+runs/
+*.mkv
+*.mp4
+*.zip
+*.onnx
+*.exe
+*.dll
+*.pck
+*.unity3d
+*.assets
+*.resS
+game/
+private/
+.env
+*.secret
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/

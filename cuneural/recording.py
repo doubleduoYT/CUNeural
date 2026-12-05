@@ -1,0 +1,177 @@
+"""Segmented FFmpeg recorder with verified finalisation (CLOUD-001, #4).
+
+Frames (H x W x 3 uint8 RGB) are piped to ffmpeg's ``segment`` muxer, so a
+crash or Actions timeout loses at most the current segment. ``close()``
+checks ffmpeg's exit code and probes every segment with ffprobe; it returns
+only segments that ffprobe can read and raises :class:`RecordingError` if
+ffmpeg failed. Each file's container metadata records the ``data_source``
+label ("actual"/"mock") so mock footage is never mistaken for real gameplay.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Optional
+
+import numpy as np
+
+
+class RecordingError(RuntimeError):
+    pass
+
+
+@dataclass
+class SegmentInfo:
+    path: Path
+    duration_s: float
+    frames: int
+    codec: str
+    width: int
+    height: int
+    data_source: str
+
+
+def ffmpeg_available() -> bool:
+    return shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
+
+
+def probe(path: str | Path) -> dict:
+    """Return ffprobe's JSON for the first video stream plus format metadata."""
+    cmd = [
+        "ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0",
+        "-show_entries", "stream=codec_name,width,height,nb_read_frames:format=duration:format_tags",
+        "-of", "json", str(path),
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    if res.returncode != 0:
+        raise RecordingError(f"ffprobe failed for {path}: {res.stderr.strip()[:500]}")
+    return json.loads(res.stdout)
+
+
+class SegmentedRecorder:
+    def __init__(
+        self,
+        out_dir: str | Path,
+        width: int,
+        height: int,
+        fps: float,
+        data_source: str,
+        prefix: str = "rec",
+        segment_seconds: float = 60.0,
+        container: str = "mkv",
+        codec: str = "libx264",
+        crf: int = 28,
+    ):
+        if data_source not in ("actual", "mock"):
+            raise ValueError("data_source must be 'actual' or 'mock'")
+        if container not in ("mkv", "mp4"):
+            raise ValueError("container must be mkv or mp4")
+        if not ffmpeg_available():
+            raise RecordingError("ffmpeg/ffprobe not found on PATH")
+        if width % 2 or height % 2:
+            raise ValueError("width and height must be even for yuv420p")
+        self.out_dir = Path(out_dir)
+        self.out_dir.mkdir(parents=True, exist_ok=True)
+        self.width, self.height, self.fps = width, height, fps
+        self.data_source = data_source
+        self.frames_written = 0
+        # Mock recordings carry the label in the filename as well.
+        stem = f"{prefix}_{data_source}"
+        self.pattern = str(self.out_dir / f"{stem}_%04d.{container}")
+        self._glob = f"{stem}_*.{container}"
+        seg_fmt = "matroska" if container == "mkv" else "mp4"
+        cmd = [
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{width}x{height}",
+            "-r", f"{fps}", "-i", "pipe:0",
+            "-c:v", codec, "-pix_fmt", "yuv420p",
+        ]
+        if codec == "libx264":
+            cmd += ["-preset", "veryfast", "-crf", str(crf),
+                    # Keyframe at each segment boundary so segments cut cleanly.
+                    "-force_key_frames", f"expr:gte(t,n_forced*{segment_seconds})"]
+        cmd += [
+            "-metadata", f"comment=CUNeural data_source={data_source}",
+            "-f", "segment", "-segment_time", f"{segment_seconds}",
+            "-segment_format", seg_fmt, "-reset_timestamps", "1",
+        ]
+        if container == "mp4":
+            # Fragmented MP4 stays readable if the process is killed mid-segment.
+            cmd += ["-segment_format_options", "movflags=+frag_keyframe+empty_moov+default_base_moof"]
+        cmd += [self.pattern]
+        self._proc: Optional[subprocess.Popen] = subprocess.Popen(
+            cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
+        )
+
+    def write(self, frame: np.ndarray) -> None:
+        if self._proc is None:
+            raise RecordingError("recorder already closed")
+        f = np.asarray(frame)
+        if f.shape != (self.height, self.width, 3) or f.dtype != np.uint8:
+            raise ValueError(f"expected uint8 frame {(self.height, self.width, 3)}, got {f.dtype} {f.shape}")
+        try:
+            self._proc.stdin.write(np.ascontiguousarray(f).tobytes())
+        except BrokenPipeError as e:
+            err = self._proc.stderr.read().decode(errors="replace") if self._proc.stderr else ""
+            raise RecordingError(f"ffmpeg pipe closed: {err.strip()[:500]}") from e
+        self.frames_written += 1
+
+    def close(self, timeout: float = 120.0) -> list[SegmentInfo]:
+        if self._proc is None:
+            raise RecordingError("recorder already closed")
+        proc, self._proc = self._proc, None
+        try:
+            proc.stdin.close()
+        except BrokenPipeError:
+            pass
+        try:
+            _, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.communicate()
+            raise RecordingError("ffmpeg did not finish within timeout; killed")
+        if proc.returncode != 0:
+            raise RecordingError(f"ffmpeg exited {proc.returncode}: {err.decode(errors='replace').strip()[:500]}")
+        return self.verify()
+
+    def verify(self) -> list[SegmentInfo]:
+        segs = []
+        for p in sorted(self.out_dir.glob(self._glob)):
+            info = probe(p)
+            streams = info.get("streams") or []
+            if not streams:
+                raise RecordingError(f"no video stream in {p}")
+            s = streams[0]
+            tags = (info.get("format") or {}).get("tags") or {}
+            comment = tags.get("comment") or tags.get("COMMENT") or ""
+            if f"data_source={self.data_source}" not in comment:
+                raise RecordingError(f"{p} missing data_source label in metadata")
+            segs.append(SegmentInfo(
+                path=p,
+                duration_s=float((info.get("format") or {}).get("duration") or 0.0),
+                frames=int(s.get("nb_read_frames") or 0),
+                codec=s.get("codec_name", ""),
+                width=int(s.get("width", 0)), height=int(s.get("height", 0)),
+                data_source=self.data_source,
+            ))
+        total = sum(s.frames for s in segs)
+        if total != self.frames_written:
+            raise RecordingError(f"frame count mismatch: wrote {self.frames_written}, probed {total}")
+        return segs
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if self._proc is not None:
+            if exc_type is None:
+                self.close()
+            else:
+                try:
+                    self.close()
+                except RecordingError:
+                    pass
