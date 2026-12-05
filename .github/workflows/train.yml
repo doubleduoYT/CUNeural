@@ -19,6 +19,10 @@ on:
       record_seconds:
         type: number
         default: 300
+      widescreen_probe:
+        description: Use a 16:9 game window in Windows calibration
+        type: boolean
+        default: false
       calibration_actions:
         description: 'Optional Windows calibration clicks/keys as JSON'
         type: string
@@ -148,6 +152,7 @@ jobs:
       RECORD_SECONDS: ${{ inputs.record_seconds }}
       RESUME_RUN: ${{ inputs.resume_run }}
       CALIBRATION_ACTIONS: ${{ inputs.calibration_actions }}
+      WIDESCREEN_PROBE: ${{ inputs.widescreen_probe }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

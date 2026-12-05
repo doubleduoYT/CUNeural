@@ -30,3 +30,9 @@ CPU 학습은 3,714스텝 샘플에서 약 85.6스텝/초였습니다. 모의 �
 | 8–10 | 레이어 이동, 종합 생존, 클리어 | 게임 진행 신호와 검증 환경 필요 |
 
 실게임용 규칙은 확인 가능한 화면 신호에 연결합니다. 모의 성능과 체크포인트는 각각 모의 백엔드 메타데이터를 포함합니다. Native Mode, 계층적 정책, 실게임 시드 초기화와 구조화된 생존 관측은 구현 범위 밖입니다.
+
+## GitHub Actions 원본 실행
+
+- Ubuntu 러너에서 기존 `CU_GAME_URL`을 사용해 아카이브를 받아 검증했습니다. Wine과 Xvfb에서 실제 시작 안내 화면을 캡처했습니다. [Ubuntu 실행](https://github.com/doubleduoYT/CUNeural/actions/runs/47553572091)
+- Windows 2025 러너에서 같은 아카이브를 검증하고 1024×768로 실행했습니다. 왼쪽 클릭 전에는 시작 안내 화면, 클릭 후에는 도입부 텍스트와 Esc 안내가 보였습니다. 픽셀 변화 비율은 2.89%였습니다. [Windows 실행](https://github.com/doubleduoYT/CUNeural/actions/runs/47553544254)
+- MLP PPO 및 CNN+LSTM RecurrentPPO로 합성 환경에서 각 256 스텝 학습을 실행했습니다. RecurrentPPO 체크포인트에서 상태를 이어 정책 확률을 표시하는 합성 영상 재생도 확인했습니다.

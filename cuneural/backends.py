@@ -1,4 +1,5 @@
 """Backends expose public observations and perform one policy-selected action."""
+import os
 import subprocess
 import sys
 import time
@@ -6,6 +7,8 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+
+from .vision_signatures import matches
 
 
 class Mock:
@@ -55,18 +58,27 @@ class Vision:
         left, top, width, height = settings["region"]
         self.region = dict(left=left, top=top, width=width, height=height)
         self.templates = {}
+        self.signatures = {}
         for name, spec in settings["templates"].items():
+            x, y, w, h = spec.get("region", [0, 0, width, height])
+            if min(x, y) < 0 or min(w, h) <= 0 or x+w > width or y+h > height:
+                raise ValueError(f"Invalid template search region: {name}")
+            if "signature" in spec:
+                if not 0 <= spec.get("max_bits", 8) <= 32 or len(spec["signature"]) != 32:
+                    raise ValueError(f"Invalid signature: {name}")
+                self.signatures[name] = (int(spec["signature"], 16), (x, y, w, h), spec.get("max_bits", 8))
+                continue
             path = Path(spec["file"])
             if not path.is_absolute():
                 path = base / path
             template = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
             if template is None or template.std() < 1:
                 raise ValueError(f"Unreadable or uniform template: {path}")
-            x, y, w, h = spec.get("region", [0, 0, width, height])
-            if min(x, y) < 0 or x+w > width or y+h > height or template.shape[0] > h or template.shape[1] > w:
-                raise ValueError(f"Invalid template region: {name}")
+            if template.shape[0] > h or template.shape[1] > w:
+                raise ValueError(f"Template larger than search region: {name}")
             self.templates[name] = (template, (x, y, w, h), spec.get("threshold", 0.9))
-        if "playing" not in self.templates or "death" not in self.templates:
+        detectors = self.templates.keys() | self.signatures.keys()
+        if "playing" not in detectors or ("death" not in detectors and not settings.get("allow_unverified_death")):
             raise ValueError("Vision requires calibrated playing and death templates.")
 
     def frame(self):
@@ -74,10 +86,15 @@ class Vision:
 
     def detect(self, frame):
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        return {
+        state = {
             name: bool(cv2.matchTemplate(gray[y:y+h, x:x+w], pattern, cv2.TM_CCOEFF_NORMED).max() >= threshold)
             for name, (pattern, (x, y, w, h), threshold) in self.templates.items()
         }
+        state.update({
+            name: matches(gray[y:y+h, x:x+w], expected, max_bits)
+            for name, (expected, (x, y, w, h), max_bits) in self.signatures.items()
+        })
+        return state
 
     def input(self, action):
         if sys.platform == "win32":
@@ -112,7 +129,10 @@ class Vision:
 
     def windows_input(self, action):
         import pyautogui
+        from .windows_display import require_foreground
 
+        if pid := os.environ.get("CUNEURAL_GAME_PID"):
+            require_foreground(int(pid))
         aliases = {"Return": "enter", "Shift_L": "shiftleft", "Control_L": "ctrlleft",
                    "Alt_L": "altleft", "Escape": "esc"}
         buttons = []
@@ -170,8 +190,8 @@ class Vision:
         if self.lost_frames >= self.settings.get("max_lost_frames", 30):
             raise RuntimeError("Gameplay capture no longer matches any calibrated state.")
         return frame, {
-            "death": state["death"], "goal": state.get("goal", False),
-            "detected": state, "death_cause": "unknown" if state["death"] else None,
+            "death": state.get("death", False), "goal": state.get("goal", False),
+            "detected": state, "death_cause": "unknown" if state.get("death") else None,
         }
 
     def close(self):

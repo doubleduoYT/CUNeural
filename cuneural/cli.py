@@ -27,7 +27,8 @@ def fingerprint(config, base):
     digest = hashlib.sha256(json.dumps(config, sort_keys=True).encode())
     for name, item in sorted(config.get("vision", {}).get("templates", {}).items()):
         digest.update(name.encode())
-        digest.update(hashlib.sha256((base / item["file"]).read_bytes()).digest())
+        if "file" in item:
+            digest.update(hashlib.sha256((base / item["file"]).read_bytes()).digest())
     return digest.hexdigest()
 
 
@@ -113,9 +114,10 @@ def train(args, config, base, metadata):
                 policy, env, **settings, policy_kwargs=policy_settings,
                 tensorboard_log=str(args.out / "tb"), device=args.device, seed=config["seed"],
             )
-        write_json(args.out / "latest.json", metadata)
         class ProfileCheckpoint(CheckpointCallback):
             def _on_step(self):
+                if not self.model._n_updates:
+                    return True
                 result = super()._on_step()
                 if self.n_calls % self.save_freq == 0:
                     write_json(Path(self._checkpoint_path(extension="json")), metadata)
@@ -142,9 +144,10 @@ def train(args, config, base, metadata):
             total_timesteps=args.steps, reset_num_timesteps=not bool(args.checkpoint),
             callback=callbacks,
         )
-        agent.save(args.out / "latest")
         if not agent._n_updates:
             raise RuntimeError("No PPO optimizer update completed. Increase the time budget.")
+        agent.save(args.out / "latest")
+        write_json(args.out / "latest.json", metadata)
         losses = {key: float(value) for key, value in agent.logger.name_to_value.items() if key.startswith("train/")}
         write_json(args.out / "training_summary.json", {
             **metadata, "steps": agent.num_timesteps,
@@ -261,12 +264,14 @@ def run_episode(env, agent, seed, writer=None, until=None, model_label="random")
 
 
 def evaluate(args, config, base, metadata):
-    agent = None
-    if args.checkpoint:
-        if json.loads(args.checkpoint.with_suffix(".json").read_text()) != metadata:
+    def load(checkpoint):
+        if json.loads(checkpoint.with_suffix(".json").read_text()) != metadata:
             raise ValueError("Checkpoint and profile differ.")
-        agent = ALGORITHMS[args.model][0].load(args.checkpoint, device=args.device)
-        agent.set_random_seed(args.seed)
+        policy = ALGORITHMS[args.model][0].load(checkpoint, device=args.device)
+        policy.set_random_seed(args.seed)
+        return policy
+
+    agent = load(args.checkpoint) if args.checkpoint else None
     env = Survivor(config, base)
     writer = None
     try:
@@ -282,6 +287,8 @@ def evaluate(args, config, base, metadata):
             policies = {"random": None}
             if agent:
                 policies[args.model] = agent
+            if args.previous:
+                policies["previous"] = load(args.previous)
             rows = [
                 {"policy": name, **run_episode(env, selected, args.seed + index)}
                 for name, selected in policies.items() for index in range(args.episodes)
@@ -320,9 +327,12 @@ def main():
     parser.add_argument("--episodes", type=int, default=10)
     parser.add_argument("--save-every", type=int, default=1024)
     parser.add_argument("--checkpoint", type=Path)
+    parser.add_argument("--previous", type=Path, help="Compare a previous checkpoint on the same evaluation seeds.")
     args = parser.parse_args()
     if min(args.steps, args.threads, args.episodes, args.save_every) < 1 or args.seconds < 0:
         parser.error("Invalid limits.")
+    if args.previous and args.command != "evaluate":
+        parser.error("--previous is available for evaluate only.")
     if args.command == "record" and args.seconds <= 0:
         parser.error("record requires --seconds > 0.")
     args.out.mkdir(parents=True, exist_ok=True)

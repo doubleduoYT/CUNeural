@@ -103,3 +103,15 @@ def test_vision_detections_and_reset_require_gameplay(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="Gameplay template never matched"):
         env.reset(rng)
     env.close()
+
+
+def test_fixed_ui_signature_matches_exposure_change():
+    import cv2
+
+    from cuneural.vision_signatures import matches, signature
+
+    frame = np.zeros((60, 174), dtype=np.uint8)
+    cv2.putText(frame, "Menu", (10, 43), cv2.FONT_HERSHEY_SIMPLEX, 1, 160, 2)
+    fingerprint = signature(frame)
+    assert matches(frame + 50, fingerprint, 0)
+    assert not matches(np.zeros_like(frame), fingerprint, 32)

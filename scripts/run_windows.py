@@ -1,6 +1,7 @@
 """Run the unmodified Windows build on an interactive Actions desktop."""
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -39,9 +40,13 @@ def main():
     )
     if not (1 <= steps <= 1_000_000 and 1 <= seconds <= 900 and 1 <= duration <= 600):
         raise ValueError("Actions input outside the permitted bounds.")
-    process = subprocess.Popen([
-        str(game), "-screen-fullscreen", "1", "-screen-width", "1024", "-screen-height", "768",
-    ], cwd=game.parent)
+    wide_probe = mode == "calibrate-windows" and os.environ.get("WIDESCREEN_PROBE") == "true"
+    display = (
+        ("-screen-fullscreen", "0", "-screen-width", "960", "-screen-height", "540") if wide_probe
+        else ("-screen-fullscreen", "1", "-screen-width", "1024", "-screen-height", "768")
+    )
+    process = subprocess.Popen([str(game), *display], cwd=game.parent)
+    os.environ["CUNEURAL_GAME_PID"] = str(process.pid)
     try:
         if mode == "calibrate-windows":
             with MSS() as desktop:
@@ -85,9 +90,18 @@ def main():
                         pyautogui.keyUp(key)
                     time.sleep(delay)
                     capture(out / f"step-{index:02d}.png", desktop)
-                (out / "calibration.json").write_text(json.dumps({
+                folder = Path(os.environ["USERPROFILE"]) / "AppData/LocalLow/Orsoniks/CasualtiesUnknown"
+                log = folder / "Player.log"
+                exceptions = []
+                if log.is_file():
+                    content = log.read_text(encoding="utf-8", errors="replace")
+                    exceptions = sorted(set(re.findall(r"^([A-Za-z.]+Exception):", content, re.MULTILINE)))
+                diagnostics = {
                     "changed_pixel_fraction": changed, "display": list(before.shape[:2][::-1]),
-                }, indent=2))
+                    "exception_types": exceptions,
+                }
+                print(json.dumps(diagnostics), flush=True)
+                (out / "calibration.json").write_text(json.dumps(diagnostics, indent=2))
             return
         base = (
             sys.executable, "-m", "cuneural.cli", "{command}", "--config", "private/profile/vision.json",
