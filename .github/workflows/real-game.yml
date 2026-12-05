@@ -16,7 +16,7 @@ on:
   # CU_GAME_URL secret exists, otherwise wine-compat.
   push:
     branches: [claude/runtime-probe]
-    paths: [.github/workflows/real-game.yml, mod/**]
+    paths: [.github/workflows/real-game.yml]
   workflow_dispatch:
     inputs:
       mode:
@@ -293,18 +293,7 @@ jobs:
       - name: Encrypt private diagnostics (game method names / state values; never uploaded in clear)
         if: always() && env.MODE != 'wine-compat'
         run: |
-          set -euo pipefail
-          cd "$OUT"
-          dirs=$(find . -type d -name private | sort)
-          [ -n "$dirs" ] || { echo "no private diagnostics"; exit 0; }
-          mkdir -p "$RUNNER_TEMP/enc"
-          tar czf "$RUNNER_TEMP/enc/private.tgz" $dirs
-          openssl rand -out "$RUNNER_TEMP/enc/key.bin" 32
-          openssl enc -aes-256-cbc -pbkdf2 -salt -in "$RUNNER_TEMP/enc/private.tgz" -out "$OUT/private_diagnostics.tgz.enc" -pass file:"$RUNNER_TEMP/enc/key.bin"
-          openssl pkeyutl -encrypt -pubin -inkey "$GITHUB_WORKSPACE/configs/keys/private_diagnostics_pub.pem" \
-            -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in "$RUNNER_TEMP/enc/key.bin" -out "$OUT/private_diagnostics.key.enc"
-          rm -rf "$RUNNER_TEMP/enc"
-          ls -la "$OUT"/private_diagnostics.*
+          bash scripts/encrypt_private.sh "$OUT" "$GITHUB_WORKSPACE/configs/keys/private_diagnostics_pub.pem"
       - name: Upload encrypted private diagnostics
         if: always() && env.MODE != 'wine-compat'
         uses: actions/upload-artifact@v4

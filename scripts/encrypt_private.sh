@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Encrypt every private/ directory under $1 into $1/private_diagnostics.{tgz,key}.enc
+# (AES-256-CBC/PBKDF2 data key, RSA-OAEP-SHA256 wrapped). See docs/runtime/private-diagnostics.md.
+set -euo pipefail
+root="$1"; pub="$2"
+cd "$root"
+dirs=$(find . -type d -name private | sort)
+[ -n "$dirs" ] || { echo "no private diagnostics"; exit 0; }
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+tar czf "$tmp/private.tgz" $dirs
+openssl rand -out "$tmp/key.bin" 32
+openssl enc -aes-256-cbc -pbkdf2 -salt -in "$tmp/private.tgz" -out private_diagnostics.tgz.enc -pass file:"$tmp/key.bin"
+openssl pkeyutl -encrypt -pubin -inkey "$pub" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 \
+  -in "$tmp/key.bin" -out private_diagnostics.key.enc
+ls -la private_diagnostics.*
