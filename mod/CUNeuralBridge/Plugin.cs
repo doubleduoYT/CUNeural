@@ -68,7 +68,9 @@ namespace CUNeural.Bridge
             }
         }
 
-        void OnDestroy() { _running = false; }
+        // Note: _running stays true here on purpose; if the game destroys the BepInEx manager
+        // object (use HideManagerGameObject=true), the network thread must still answer "alive".
+        void OnDestroy() { Logger.LogWarning("bridge component destroyed at frame " + Time.frameCount + " (Update will stop)"); }
 
         // ---- stall tracer (diagnostics only; enabled with CUNEURAL_TRACE=lifecycle|all) ----------
         // Records which game methods the main thread has entered but not exited. A watchdog
@@ -170,6 +172,7 @@ namespace CUNeural.Bridge
                 while (_running)
                 {
                     var client = listener.AcceptTcpClient();
+                    Logger.LogInfo("bridge client connected");
                     var t = new Thread(() => Handle(client)) { IsBackground = true };
                     t.Start();
                 }
@@ -188,6 +191,13 @@ namespace CUNeural.Bridge
                 string line;
                 while (_running && (line = reader.ReadLine()) != null)
                 {
+                    if (line.Trim() == "alive")
+                    {
+                        // Answered on the network thread, no Unity API: proves the plugin and socket
+                        // are alive even when the main thread / Update() is not.
+                        writer.WriteLine("{\"ok\":true,\"alive\":true,\"update_ticks\":" + _ticks + ",\"pending\":" + _queue.Count + "}");
+                        continue;
+                    }
                     var req = new Request { Cmd = line.Trim() };
                     lock (_lock) _queue.Enqueue(req);
                     // Answered on the main thread in Update(); time out if the game loop is stalled.

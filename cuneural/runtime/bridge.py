@@ -35,12 +35,16 @@ class BridgeClient:
         self._buf = b""
         return self
 
-    def wait(self, timeout: float = 60.0, poll: float = 1.0) -> dict:
-        """Connect and ping until the bridge answers or ``timeout`` passes."""
+    def wait(self, timeout: float = 60.0, poll: float = 1.0, cmd: str = "ping") -> dict:
+        """Connect and send ``cmd`` until the bridge answers or ``timeout`` passes.
+
+        ``cmd="alive"`` is answered by the plugin's network thread without the Unity
+        main thread, so it separates "socket dead" from "main loop not ticking".
+        """
         deadline, last = time.monotonic() + timeout, None
         while time.monotonic() < deadline:
             try:
-                return self.connect().call("ping")
+                return self.connect().call(cmd)
             except BridgeError as e:
                 last = e
                 self.close()

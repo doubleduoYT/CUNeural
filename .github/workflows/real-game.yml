@@ -184,6 +184,9 @@ jobs:
           curl -fsSL --retry 3 -o "$tmp/bep.zip" "$BEPINEX_URL"
           echo "$BEPINEX_SHA256  $tmp/bep.zip" | sha256sum -c -
           unzip -q -o "$tmp/bep.zip" -d "$CU_GAME_DIR"
+          # Some games destroy stray scene objects, including BepInEx's manager (then no plugin Update()).
+          mkdir -p "$CU_GAME_DIR/BepInEx/config"
+          printf '[Chainloader]\r\nHideManagerGameObject = true\r\n' > "$CU_GAME_DIR/BepInEx/config/BepInEx.cfg"
           m="$CU_GAME_DIR/CasualtiesUnknown_Data/Managed"
           refs=(-r:"$m/UnityEngine.dll" -r:"$m/UnityEngine.CoreModule.dll" -r:"$CU_GAME_DIR/BepInEx/core/BepInEx.dll" -r:"$CU_GAME_DIR/BepInEx/core/0Harmony.dll")
           mkdir -p "$CU_GAME_DIR/BepInEx/plugins"

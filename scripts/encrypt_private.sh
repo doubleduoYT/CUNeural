@@ -6,7 +6,9 @@ root="$1"; pub="$2"
 cd "$root"
 dirs=$(find . -type d -name private | sort)
 [ -n "$dirs" ] || { echo "no private diagnostics"; exit 0; }
-tmp=$(mktemp -d)
+# relative temp dir: native Windows openssl cannot open MSYS /tmp paths
+tmp=".enc_tmp_$$"
+mkdir -p "$tmp"
 trap 'rm -rf "$tmp"' EXIT
 tar czf "$tmp/private.tgz" $dirs
 openssl rand -out "$tmp/key.bin" 32

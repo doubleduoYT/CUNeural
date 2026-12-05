@@ -62,6 +62,9 @@ jobs:
           Invoke-WebRequest $env:BEPINEX_URL -OutFile $zip
           if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() -ne $env:BEPINEX_SHA256) { throw 'BepInEx sha256 mismatch' }
           Expand-Archive $zip -DestinationPath $env:CU_GAME_DIR -Force
+          # Some games destroy stray scene objects, including BepInEx's manager (then no plugin Update()).
+          New-Item -ItemType Directory -Force "$env:CU_GAME_DIR\BepInEx\config" | Out-Null
+          Set-Content "$env:CU_GAME_DIR\BepInEx\config\BepInEx.cfg" "[Chainloader]`r`nHideManagerGameObject = true`r`n"
           $m = "$env:CU_GAME_DIR\CasualtiesUnknown_Data\Managed"
           $core = "$env:CU_GAME_DIR\BepInEx\core"
           New-Item -ItemType Directory -Force "$env:CU_GAME_DIR\BepInEx\plugins" | Out-Null

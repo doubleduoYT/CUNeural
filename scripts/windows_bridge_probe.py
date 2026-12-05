@@ -81,7 +81,9 @@ def main():
                 raw[label] = st
                 return st
 
-            p1 = bridge.wait(timeout=args.startup_wait, poll=2)
+            alive = bridge.wait(timeout=args.startup_wait, poll=2, cmd="alive")
+            mark("bridge_alive", update_ticks=alive.get("update_ticks"), pending=alive.get("pending"))
+            p1 = bridge.call("ping")  # needs the Unity main thread (Update)
             time.sleep(2)
             p2 = bridge.call("ping")
             types = bridge.call("types").get("types", [])
