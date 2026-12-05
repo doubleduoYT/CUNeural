@@ -195,7 +195,7 @@ jobs:
             mcs -target:library -r:"$m/netstandard.dll" "${refs[@]}" -out:"$dll" mod/CUNeuralBridge/Plugin.cs
           fi
           ls -la "$CU_GAME_DIR/BepInEx/plugins"
-          echo "PROBE_BRIDGE_ARGS=--bridge-port $BRIDGE_PORT --wine-dll-overrides winhttp=n,b" >> "$GITHUB_ENV"
+          echo "PROBE_BRIDGE_ARGS=--bridge-port $BRIDGE_PORT --process-diagnostics --wine-dll-overrides winhttp=n,b" >> "$GITHUB_ENV"
 
       - name: Real game probe
         if: env.MODE != 'wine-compat'
@@ -213,6 +213,18 @@ jobs:
           mv "$OUT/report.json" "$OUT/report_glcore.json" || true
           python scripts/runtime_probe.py --config "$CONFIG" --game-exe "$CU_GAME_EXE" --out "$OUT" \
             --launch-args "-screen-fullscreen 0 -screen-width 1280 -screen-height 720" "${media[@]}"
+
+      - name: "Hypothesis: audio init blocks the main thread (Wine audio drivers disabled)"
+        if: env.MODE == 'probe' && env.BRIDGE_MOD == 'true'
+        continue-on-error: true
+        timeout-minutes: 12
+        env:
+          CUNEURAL_BRIDGE_PORT: ${{ env.BRIDGE_PORT }}
+        run: |
+          python scripts/runtime_probe.py --config "$CONFIG" --game-exe "$CU_GAME_EXE" --out "$OUT/noaudio" \
+            --observe-seconds 10 --explore-menus 2 --redact --bridge-port "$BRIDGE_PORT" --process-diagnostics \
+            --wine-dll-overrides "winhttp=n,b;winepulse.drv,winealsa.drv,wineoss.drv=d"
+          cp "$OUT/noaudio/report.json" "$OUT/report_noaudio.json" || true
 
       - name: BepInEx log tail
         if: always() && env.MODE != 'wine-compat' && env.BRIDGE_MOD == 'true'
@@ -265,6 +277,7 @@ jobs:
           path: |
             ${{ env.OUT }}/report.json
             ${{ env.OUT }}/report_glcore.json
+            ${{ env.OUT }}/report_noaudio.json
             ${{ env.OUT }}/game_process.log
             ${{ env.OUT }}/train_log.txt
             ${{ env.OUT }}/train/*/summary.json

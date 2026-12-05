@@ -98,6 +98,70 @@ def failure_diagnostics(env, out: Path, redact: bool = False) -> dict:
     return d
 
 
+_WINE_SYSTEM_PROCS = {"start.exe", "services.exe", "explorer.exe", "winedevice.exe", "plugplay.exe",
+                      "svchost.exe", "rpcss.exe", "conhost.exe", "tabtip.exe", "winedbg.exe"}
+
+
+def process_diagnostics(env, private: Path, redact: bool) -> dict:
+    """Is the game blocked or spinning? Per Wine process: state, threads, CPU over 3 s,
+    plus winedbg native backtraces (full text private; public: top modules per thread)."""
+    import os
+    import re
+    import subprocess
+
+    def procs():
+        out = {}
+        for d in Path("/proc").iterdir():
+            if not d.name.isdigit():
+                continue
+            try:
+                cmd = (d / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
+                if not re.search(r"\.exe|wineserver|wine-preloader", cmd, re.I):
+                    continue
+                st = (d / "stat").read_text().rsplit(")", 1)[1].split()
+                out[int(d.name)] = {"cmd": Path(cmd.split(" ")[0].replace("\\", "/")).name[:40], "state": st[0],
+                                    "threads": int(st[17]), "cpu_ticks": int(st[11]) + int(st[12]),
+                                    "wchan": (d / "wchan").read_text()[:40]}
+            except OSError:
+                continue
+        return out
+    a = procs()
+    time.sleep(3.0)
+    b = procs()
+    hz = os.sysconf("SC_CLK_TCK")
+    plist = [{**v, "cpu_pct_3s": round(100 * (v["cpu_ticks"] - a.get(k, v)["cpu_ticks"]) / hz / 3.0, 1)}
+             for k, v in b.items()]
+    d: dict = {"processes": plist}
+    if env is not None and env._prefix is not None:
+        from cuneural.runtime.wine import find_wine
+        try:
+            r = subprocess.run([find_wine(), "winedbg", "--command", "bt all"], env=env._prefix.env(),
+                               capture_output=True, text=True, timeout=120)
+            text = r.stdout + r.stderr
+            (private / "winedbg_bt_all.txt").write_text(text)
+            threads, cur = [], None
+            for ln in text.splitlines():
+                m = re.match(r"\s*Backtracing for thread (\w+) in process (\w+) \((.*?)\)", ln)
+                if m:
+                    cur = {"tid": m.group(1), "proc": Path(m.group(3).replace("\\", "/")).name, "top": []}
+                    if cur["proc"].lower() in _WINE_SYSTEM_PROCS:
+                        cur = None  # Wine's own helper processes: not interesting
+                    else:
+                        threads.append(cur)
+                    continue
+                m = re.search(r"(?:\s(\w[\w@.]*)\+0x[0-9a-f]+.*)?\bin (\w[\w.]*)", ln)
+                if cur is not None and m and len(cur["top"]) < 8 and re.match(r"\s*=?>?\s*\d+ 0x", ln):
+                    fn = m.group(1) or "?"
+                    mod = m.group(2)
+                    cur["top"].append(mod if redact and not mod.startswith(("ntdll", "kernel", "win", "ws2", "user32",
+                                      "ucrt", "msvcrt", "dsound", "mmdevapi", "x11", "opengl", "d3d", "dxgi"))
+                                      else f"{fn}@{mod}")
+            d["winedbg"] = {"exit": r.returncode, "threads": threads[:80], "lines": len(text.splitlines())}
+        except Exception as e:
+            d["winedbg"] = {"error": repr(e)[:300]}
+    return d
+
+
 def save_png(f: np.ndarray, path: Path) -> None:
     from PIL import Image
     Image.fromarray(f).save(path)
@@ -123,6 +187,8 @@ def main():
     ap.add_argument("--redact", action="store_true",
                     help="public-safe output: no OCR text, game log lines or bridge field names/values in "
                          "stdout/report.json; raw details go to <out>/private/ (never upload that)")
+    ap.add_argument("--process-diagnostics", action="store_true",
+                    help="if the bridge does not answer: Wine process states, CPU and winedbg backtraces")
     ap.add_argument("--wine-dll-overrides", default=None, help="extra WINEDLLOVERRIDES, e.g. winhttp=n,b")
     ap.add_argument("--hang-dump-seconds", type=float, default=600.0,
                     help="dump all thread stacks to stderr if still running after this long")
@@ -212,6 +278,8 @@ def main():
                 except Exception as e2:
                     ports = [f"ss failed: {e2!r}"]
                 mark("bridge", error=str(e), listening_tcp=ports)
+                if args.process_diagnostics:
+                    mark("process_diagnostics", **process_diagnostics(env, private, args.redact))
 
         if args.observe_seconds > 0:
             timeline, prev, t_obs = [], None, time.time()
