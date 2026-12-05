@@ -64,6 +64,7 @@ def main():
         res["scanned"].append(scan(p, rx))
     js = json.dumps(res, indent=1)
     if a.out:
+        Path(a.out).parent.mkdir(parents=True, exist_ok=True)
         Path(a.out).write_text(js)
     print(js)
     return 0 if res["scanned"] else 1

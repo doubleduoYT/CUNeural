@@ -146,6 +146,7 @@ jobs:
         timeout-minutes: 5
         run: |
           data="$CU_GAME_DIR/CasualtiesUnknown_Data"
+          mkdir -p "$OUT"
           echo "scripting backend: $([ -d "$data/Managed" ] && echo Mono || echo 'IL2CPP?')"
           echo "unity version: $(strings -n 8 "$data/globalgamemanagers" 2>/dev/null | grep -m1 -E '^[0-9]{4}\.[0-9]+\.[0-9]+[abfp][0-9]+' || echo unknown)"
           python -m pip install -q dnfile
