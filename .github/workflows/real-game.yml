@@ -12,7 +12,8 @@
 name: real-game
 
 on:
-  # One-off wine-compat validation on this branch (see train-mock.yml).
+  # One-off validation on this branch (see train-mock.yml): probe if the
+  # CU_GAME_URL secret exists, otherwise wine-compat.
   push:
     branches: [claude/runtime-probe]
     paths: [.github/workflows/real-game.yml]
@@ -51,7 +52,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
-      MODE: ${{ inputs.mode || 'wine-compat' }}
+      # push runs: probe the real game once the owner has set CU_GAME_URL, else wine-compat
+      MODE: ${{ inputs.mode || (secrets.CU_GAME_URL != '' && 'probe' || 'wine-compat') }}
       CONFIG: ${{ inputs.config || 'configs/cu_template.json' }}
       PUBLISH_MEDIA: ${{ inputs.publish_actual_media && 'true' || 'false' }}
       PYTHONPATH: ${{ github.workspace }}
