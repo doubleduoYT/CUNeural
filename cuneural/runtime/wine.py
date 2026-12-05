@@ -1,6 +1,7 @@
 """Wine prefix setup and diagnostics.
 
-Measured on Ubuntu 24.04 with Ubuntu's wine 9.0: ``wine64`` aborts with
+Measured on Ubuntu 24.04 with Ubuntu's wine 9.0 (GitHub's ubuntu-latest is now
+26.04 with wine 10.0, where /usr/lib/wine/ no longer exists): ``wine64`` aborts with
 ``free(): invalid pointer`` when ``/run/user/<uid>`` does not exist (strace
 shows the probe right before the abort). :func:`ensure_runtime_dir` creates it
 when possible.
@@ -30,11 +31,15 @@ def find_wine() -> Optional[str]:
 
 
 def find_wineserver() -> Optional[str]:
+    """Locate wineserver; its path differs between Wine 9 and 10 packaging."""
     for cand in ("wineserver", "/usr/lib/wine/wineserver64", "/usr/lib/wine/wineserver"):
         p = shutil.which(cand) or (cand if os.path.isfile(cand) else None)
         if p:
             return p
-    return None
+    import glob
+    hits = sorted(glob.glob("/usr/lib/**/wineserver*", recursive=True) + glob.glob("/opt/wine*/bin/wineserver"))
+    hits = [h for h in hits if os.path.isfile(h) and os.access(h, os.X_OK)]
+    return hits[0] if hits else None
 
 
 def ensure_runtime_dir() -> dict:
@@ -114,7 +119,8 @@ class WinePrefix:
 
 def diagnostics(prefix: Optional[WinePrefix] = None) -> dict:
     """Versions and renderer info; never includes paths outside the runner or secrets."""
-    out: dict = {"wine": None, "runtime_dir": ensure_runtime_dir()}
+    out: dict = {"wine": None, "wine_binary": find_wine(), "wineserver": find_wineserver(),
+                 "runtime_dir": ensure_runtime_dir()}
     wine = find_wine()
     if wine:
         try:

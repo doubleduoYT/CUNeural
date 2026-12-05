@@ -68,7 +68,9 @@ jobs:
             ffmpeg unzip p7zip-full
           # Wine 9.0 aborts with "free(): invalid pointer" if /run/user/<uid> is missing (measured)
           sudo install -d -m 700 -o "$(id -u)" "/run/user/$(id -u)"
-          ls /usr/lib/wine/ ; (wine --version || /usr/lib/wine/wine64 --version)
+          lsb_release -ds; command -v wine wine64 || true
+          (wine --version || /usr/lib/wine/wine64 --version)
+          find /usr/lib -name 'wineserver*' -type f 2>/dev/null | head -3
       - name: Install Python deps
         run: |
           python -m pip install -q -r requirements.txt
@@ -161,7 +163,7 @@ jobs:
         run: |
           {
             echo "## real-game (${{ env.MODE }})"
-            [ -f "$OUT/report.json" ] && { echo '```json'; head -c 6000 "$OUT/report.json"; echo; echo '```'; }
+            if [ -f "$OUT/report.json" ]; then echo '```json'; head -c 6000 "$OUT/report.json"; echo; echo '```'; fi
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Upload report, metrics, model (no game files)
         if: always()
