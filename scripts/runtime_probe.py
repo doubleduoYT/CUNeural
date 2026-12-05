@@ -32,6 +32,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from cuneural.envs.real_game import GameConfig, RealGameEnv  # noqa: E402
+from cuneural.runtime.ocr import ocr_words  # noqa: E402
 from cuneural.runtime.wine import diagnostics  # noqa: E402
 
 
@@ -63,35 +64,6 @@ def ocr(img: np.ndarray) -> str:
         except subprocess.TimeoutExpired:
             return ""
     return " ".join(r.stdout.split())[:1500]
-
-
-def ocr_words(img: np.ndarray, min_conf: float = 60.0) -> list[dict]:
-    """Words with confidence and window-relative boxes (text only, no pixels)."""
-    import shutil
-    import subprocess
-    import tempfile
-    if img is None or not shutil.which("tesseract"):
-        return []
-    from PIL import Image
-    with tempfile.NamedTemporaryFile(suffix=".png") as f:
-        Image.fromarray(img).convert("L").save(f.name)
-        try:
-            r = subprocess.run(["tesseract", f.name, "-", "--psm", "11", "tsv"], capture_output=True,
-                               text=True, timeout=120)
-        except subprocess.TimeoutExpired:
-            return []
-    words = []
-    for ln in r.stdout.splitlines()[1:]:
-        c = ln.split("\t")
-        if len(c) == 12 and c[11].strip():
-            try:
-                conf = float(c[10])
-            except ValueError:
-                continue
-            if conf >= min_conf:
-                words.append({"text": c[11].strip(), "conf": round(conf),
-                              "box": [int(c[6]), int(c[7]), int(c[8]), int(c[9])]})
-    return words
 
 
 def tail(path: Path, n: int, skip: tuple = ()) -> list[str]:
@@ -133,6 +105,9 @@ def main():
     ap.add_argument("--observe-seconds", type=float, default=0.0,
                     help="after launch, record frame stats + OCR text every --observe-every s")
     ap.add_argument("--observe-every", type=float, default=5.0)
+    ap.add_argument("--explore-menus", type=int, default=0, help="max menu clicks to try")
+    ap.add_argument("--explore-wait", type=float, default=6.0)
+    ap.add_argument("--menu-words", default=r"^(continue|play|start|new|begin|yes|ok|skip|confirm|enter)\b")
     ap.add_argument("--hold", type=float, default=0.6, help="seconds to hold each action")
     ap.add_argument("--save-media", default=None, help="directory for PNG frames (private use only)")
     ap.add_argument("--out", default="runs/probe")
@@ -187,6 +162,30 @@ def main():
                 prev = f
                 time.sleep(args.observe_every)
             mark("observe", timeline=timeline)
+
+        if args.explore_menus > 0:
+            # Discover the path from the first screen into gameplay: click the first
+            # word matching --menu-words, else the window centre. Text-only log.
+            from cuneural.runtime.ocr import find_text
+            explore, prev = [], None
+            for i in range(args.explore_menus):
+                env._check_alive()
+                f = env.x.capture(env.win)
+                words = ocr_words(f)
+                hit = find_text(f, args.menu_words, words)
+                if hit:
+                    x, y, w, h = hit["box"]
+                    target, why = (x + w // 2, y + h // 2), f"text:{hit['text']}"
+                else:
+                    target, why = (env.win.width // 2, env.win.height // 2), "centre"
+                env.input.click(env.win, *target)
+                time.sleep(args.explore_wait)
+                g = env.x.capture(env.win)
+                explore.append({"i": i, "words_before": " ".join(w["text"] for w in words)[:400],
+                                "clicked": list(target), "why": why, **frame_stats(g),
+                                "changed_px_after_click": changed(f, g)})
+                prev = g
+            mark("explore_menus", steps=explore, final_words=" ".join(w["text"] for w in ocr_words(prev))[:600])
 
         f0 = env.x.capture(env.win)
         time.sleep(1.0)

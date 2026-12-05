@@ -258,6 +258,16 @@ class InputController:
         self._fake(X.MotionNotify, False, x=win.x + x, y=win.y + y)
         self.s.d.sync()
 
+    def click(self, win: WindowInfo, x: int, y: int, button: str = "mouse_left", hold_s: float = 0.08) -> None:
+        """Move to window-relative (x, y) and click; the button is always released."""
+        self.move_mouse(win, x, y)
+        time.sleep(0.05)
+        try:
+            self.press([button])
+            time.sleep(hold_s)
+        finally:
+            self.release([button])
+
     def release_all(self) -> None:
         try:
             for code in list(self.held_keys):

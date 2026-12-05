@@ -57,6 +57,10 @@ class GameConfig:
     ready_delay: float = 2.0
     reset_keys: list[list[str]] = field(default_factory=list)   # taps after (re)start
     reset_key_gap: float = 0.5
+    # Menu steps after (re)start, run before reset_keys. Each step is one of
+    # {"click": [x, y]}, {"keys": [...]}, {"wait": seconds},
+    # {"click_text": regex, "timeout": s} (needs tesseract; clicks the first OCR match).
+    reset_steps: list[dict] = field(default_factory=list)
     step_seconds: float = 0.1
     obs_size: tuple[int, int] = (84, 84)   # (H, W), grayscale
     play_area: Optional[tuple[int, int, int, int]] = None  # x,y,w,h crop for novelty (exclude HUD)
@@ -188,6 +192,36 @@ class RealGameEnv(gym.Env):
         self.launch_count += 1
         self.last_launch_seconds = time.monotonic() - t0
 
+    def run_steps(self, steps: list[dict]) -> list[dict]:
+        """Execute menu steps; returns a log. Raises TimeoutError if a click_text never appears."""
+        from cuneural.runtime.ocr import find_text
+        log = []
+        for st in steps:
+            self._check_alive()
+            if "click" in st:
+                x, y = st["click"]
+                self.input.click(self.win, int(x), int(y))
+            elif "keys" in st:
+                self.input.tap(st["keys"])
+            elif "wait" in st:
+                time.sleep(float(st["wait"]))
+            elif "click_text" in st:
+                deadline = time.monotonic() + float(st.get("timeout", 30))
+                while True:
+                    hit = find_text(self.x.capture(self.win), st["click_text"])
+                    if hit:
+                        x, y, w, h = hit["box"]
+                        self.input.click(self.win, x + w // 2, y + h // 2)
+                        break
+                    if time.monotonic() > deadline:
+                        raise TimeoutError(f"text {st['click_text']!r} not found on screen")
+                    time.sleep(1.0)
+            else:
+                raise ValueError(f"unknown reset step {st}")
+            log.append({"step": st, "t": time.monotonic()})
+            time.sleep(float(st.get("after", 1.0)))
+        return log
+
     def _check_alive(self) -> None:
         if self.proc is None:
             raise ProcessLost("game process not started")
@@ -218,6 +252,7 @@ class RealGameEnv(gym.Env):
         self.input.release_all()
         self._launch()
         reason = "process_restart"
+        self.run_steps(self.cfg.reset_steps)
         for keys in self.cfg.reset_keys:
             self.input.tap(keys)
             time.sleep(self.cfg.reset_key_gap)

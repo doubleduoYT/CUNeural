@@ -147,7 +147,7 @@ jobs:
         run: |
           media=(); [ "$PUBLISH_MEDIA" = true ] && media=(--save-media "$OUT/media")
           if python scripts/runtime_probe.py --config "$CONFIG" --game-exe "$CU_GAME_EXE" \
-               --observe-seconds 60 --out "$OUT" "${media[@]}"; then exit 0; fi
+               --observe-seconds 15 --explore-menus 8 --out "$OUT" "${media[@]}"; then exit 0; fi
           # Fallback: let Unity pick its default renderer (D3D11 via wined3d) instead of -force-glcore
           echo "::warning::probe failed with config launch args; retrying with default renderer args"
           mv "$OUT/report.json" "$OUT/report_glcore.json" || true
