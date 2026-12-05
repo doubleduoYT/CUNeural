@@ -2,7 +2,15 @@
 
 Fields follow PPO-001 (#3): requested and executed action, observation
 timestamp, reward components, episode ID, terminated/truncated and reset
-reason. Every row carries ``data_source`` (``"actual"`` or ``"mock"``) so mock
+reason. Episodes record both the undiscounted ``return`` and the
+``discounted_return`` (using the trainer's gamma) because potential-based
+shaping is only invariant in the discounted objective.
+
+Robustness: appending to existing CSVs requires an identical header
+(otherwise columns would silently shift); episode IDs must be unique per
+run_id; rewards must be finite; step rows are flushed every ``flush_every``
+steps; closing with an open episode writes it with end_reason
+``interrupted``. Every row carries ``data_source`` (``"actual"`` or ``"mock"``) so mock
 results can never be silently mixed with real-game results.
 """
 
@@ -11,6 +19,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import math
 import time
 from pathlib import Path
 from typing import Mapping, Optional, Sequence
@@ -23,7 +32,7 @@ STEP_FIELDS = (
 )
 STEP_TAIL_FIELDS = ("terminated", "truncated", "end_reason")
 EPISODE_FIELDS = (
-    "data_source", "run_id", "episode_id", "steps", "return", "wall_seconds",
+    "data_source", "run_id", "episode_id", "steps", "return", "discounted_return", "wall_seconds",
     "terminated", "truncated", "end_reason", "reset_reason",
 )
 
@@ -46,6 +55,8 @@ class MetricsLogger:
         run_id: str,
         data_source: str,
         reward_components: Sequence[str],
+        gamma: float = 0.99,
+        flush_every: int = 100,
     ):
         if data_source not in DATA_SOURCES:
             raise ValueError(f"data_source must be one of {DATA_SOURCES}, got {data_source!r}")
@@ -54,9 +65,18 @@ class MetricsLogger:
         self.run_id = run_id
         self.data_source = data_source
         self.components = tuple(reward_components)
+        if not 0.0 < gamma <= 1.0:
+            raise ValueError("gamma must be in (0, 1]")
+        self.gamma = gamma
+        self.flush_every = max(1, int(flush_every))
         self._step_fields = STEP_FIELDS + tuple(f"r_{c}" for c in self.components) + STEP_TAIL_FIELDS
-        self._steps_f = open(self.out_dir / "steps.csv", "a", newline="")
-        self._eps_f = open(self.out_dir / "episodes.csv", "a", newline="")
+        steps_path, eps_path = self.out_dir / "steps.csv", self.out_dir / "episodes.csv"
+        _check_header(steps_path, self._step_fields)
+        _check_header(eps_path, EPISODE_FIELDS)
+        self._used_ids = {r["episode_id"] for r in read_csv(eps_path) if r["run_id"] == run_id} \
+            if eps_path.exists() and eps_path.stat().st_size else set()
+        self._steps_f = open(steps_path, "a", newline="")
+        self._eps_f = open(eps_path, "a", newline="")
         self._steps = csv.DictWriter(self._steps_f, fieldnames=self._step_fields)
         self._eps = csv.DictWriter(self._eps_f, fieldnames=EPISODE_FIELDS)
         if self._steps_f.tell() == 0:
@@ -69,9 +89,12 @@ class MetricsLogger:
     def begin_episode(self, episode_id: str, reset_reason: str) -> None:
         if self._episode is not None:
             raise RuntimeError("previous episode was not ended")
+        if episode_id in self._used_ids:
+            raise ValueError(f"episode_id {episode_id!r} already used in run {self.run_id!r}")
+        self._used_ids.add(episode_id)
         self._episode = {
             "episode_id": episode_id, "reset_reason": reset_reason,
-            "steps": 0, "return": 0.0, "t0": time.monotonic(),
+            "steps": 0, "return": 0.0, "disc_return": 0.0, "t0": time.monotonic(),
         }
 
     def log_step(
@@ -91,6 +114,9 @@ class MetricsLogger:
         unknown = set(components) - set(self.components)
         if unknown:
             raise KeyError(f"unregistered reward components: {sorted(unknown)}")
+        values = [reward_total, obs_timestamp, *components.values()]
+        if not all(math.isfinite(float(v)) for v in values):
+            raise ValueError(f"non-finite reward/timestamp at step {ep['steps']}: {values}")
         row = {
             "data_source": self.data_source, "run_id": self.run_id,
             "episode_id": ep["episode_id"], "step": ep["steps"],
@@ -103,8 +129,11 @@ class MetricsLogger:
         for c in self.components:
             row[f"r_{c}"] = f"{float(components.get(c, 0.0)):.6f}"
         self._steps.writerow(row)
+        ep["disc_return"] += (self.gamma ** ep["steps"]) * float(reward_total)
         ep["steps"] += 1
         ep["return"] += float(reward_total)
+        if ep["steps"] % self.flush_every == 0:
+            self._steps_f.flush()
 
     def end_episode(self, terminated: bool, truncated: bool, end_reason: str) -> dict:
         ep = self._episode
@@ -114,6 +143,7 @@ class MetricsLogger:
             "data_source": self.data_source, "run_id": self.run_id,
             "episode_id": ep["episode_id"], "steps": ep["steps"],
             "return": f"{ep['return']:.6f}",
+            "discounted_return": f"{ep['disc_return']:.6f}",
             "wall_seconds": f"{time.monotonic() - ep['t0']:.3f}",
             "terminated": int(terminated), "truncated": int(truncated),
             "end_reason": end_reason, "reset_reason": ep["reset_reason"],
@@ -124,7 +154,14 @@ class MetricsLogger:
         self._episode = None
         return row
 
+    @property
+    def in_episode(self) -> bool:
+        return self._episode is not None
+
     def close(self) -> None:
+        if self._episode is not None and not self._eps_f.closed:
+            # Crash/timeout path: keep the partial episode, clearly marked.
+            self.end_episode(False, True, "interrupted")
         for f in (self._steps_f, self._eps_f):
             if not f.closed:
                 f.close()
@@ -134,6 +171,16 @@ class MetricsLogger:
 
     def __exit__(self, *exc):
         self.close()
+
+
+def _check_header(path: Path, expected: Sequence[str]) -> None:
+    if not path.exists() or path.stat().st_size == 0:
+        return
+    with open(path, newline="") as f:
+        header = next(csv.reader(f), [])
+    if tuple(header) != tuple(expected):
+        raise ValueError(f"{path} has a different schema; refusing to append "
+                         f"(found {header}, expected {list(expected)}). Use a new out_dir.")
 
 
 def read_csv(path: str | Path) -> list[dict]:

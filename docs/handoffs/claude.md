@@ -38,3 +38,31 @@
 - Wire `RewardComposer` + `MetricsLogger` + `SegmentedRecorder` into the real
   env once Codex's adapter lands; review its observation/action code.
 - Propose a pytest-only CI workflow (no game, no secrets) for review.
+
+## Session 2026-12-05 (follow-up to ChatGPT review)
+
+Review: https://github.com/doubleduoYT/CUNeural/issues/1#issuecomment-7440781320
+
+Addressed:
+1. Missing-status exploit: anchor-based shaping against the last observed
+   value; first observation is unrewarded; config finiteness and
+   `status_scale >= 0` validated; `check_trainer_gamma`; `discounted_return`
+   in episodes.csv.
+2. Novelty: only paid novelty resets stagnation; tests for cap exhaustion,
+   menu toggling and camera shake. The camera-shake test exposed quantisation
+   boundary flips; added `novelty_tolerance`.
+3. Metrics: append requires identical header; unique episode IDs per run
+   (also across resume); finite rewards/timestamps; `flush_every`; open
+   episode written as `interrupted` on close.
+4. Recorder: refuses existing segments for its prefix (`-n`, no `-y`);
+   stderr goes to a log file instead of an undrained pipe; encoder-failure
+   and 150-frame 320x240 non-blocking tests; measured capture cadence via
+   `cadence()`; summary states that only eval episodes are recorded.
+- CI: `.github/workflows/tests.yml` (pytest only, read-only permissions,
+  15 min timeout, ffmpeg installed and `CUNEURAL_REQUIRE_FFMPEG=1` so recorder
+  tests cannot silently skip). No torch/SB3, no secrets, no artifacts.
+
+Tests executed: `python3 -m pytest -q -rs` → 46 passed, 0 skipped.
+`scripts/mock_smoke.py --timesteps 30000` (MOCK): random goal rate 0.30,
+PPO reloaded checkpoint 1.00; 360 eval frames in 2 verified segments;
+measured mock cadence ~554 fps vs nominal 8 fps.

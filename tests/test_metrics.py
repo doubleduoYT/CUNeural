@@ -31,8 +31,60 @@ def test_logger_rejects_unlabelled_or_unknown(tmp_path):
 
 
 def test_logger_appends_without_duplicate_header(tmp_path):
-    for _ in range(2):
+    for i in range(2):
         with MetricsLogger(tmp_path, "r", "mock", COMPONENT_NAMES) as log:
-            log.begin_episode("e", "initial")
+            log.begin_episode(f"e{i}", "initial")
             log.end_episode(False, True, "max_steps")
     assert len(read_csv(tmp_path / "episodes.csv")) == 2
+
+
+def test_resume_rejects_schema_change(tmp_path):
+    with MetricsLogger(tmp_path, "r", "mock", COMPONENT_NAMES) as log:
+        log.begin_episode("e", "initial")
+        log.log_step(0.0, 0, 0, 0.0, {})
+        log.end_episode(False, True, "max_steps")
+    with pytest.raises(ValueError, match="different schema"):
+        MetricsLogger(tmp_path, "r", "mock", ("novelty", "extra_component"))
+
+
+def test_episode_ids_unique_across_resume(tmp_path):
+    with MetricsLogger(tmp_path, "r", "mock", COMPONENT_NAMES) as log:
+        log.begin_episode("e0", "initial")
+        log.end_episode(False, True, "max_steps")
+        with pytest.raises(ValueError):
+            log.begin_episode("e0", "initial")
+    with MetricsLogger(tmp_path, "r", "mock", COMPONENT_NAMES) as log:
+        with pytest.raises(ValueError):
+            log.begin_episode("e0", "resume")
+    with MetricsLogger(tmp_path, "other_run", "mock", COMPONENT_NAMES) as log:
+        log.begin_episode("e0", "initial")  # different run_id: allowed
+        log.end_episode(False, True, "max_steps")
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf")])
+def test_non_finite_rewards_rejected(tmp_path, bad):
+    with MetricsLogger(tmp_path, "r", "mock", COMPONENT_NAMES) as log:
+        log.begin_episode("e", "initial")
+        with pytest.raises(ValueError):
+            log.log_step(0.0, 0, 0, bad, {})
+        with pytest.raises(ValueError):
+            log.log_step(0.0, 0, 0, 0.0, {"novelty": bad})
+
+
+def test_interrupted_episode_is_recorded_on_close(tmp_path):
+    log = MetricsLogger(tmp_path, "r", "mock", COMPONENT_NAMES, flush_every=1)
+    log.begin_episode("e", "initial")
+    log.log_step(0.0, 0, 0, 1.0, {"novelty": 1.0})
+    assert len(read_csv(tmp_path / "steps.csv")) == 1  # flushed before close
+    log.close()
+    (ep,) = read_csv(tmp_path / "episodes.csv")
+    assert ep["end_reason"] == "interrupted" and ep["truncated"] == "1"
+
+
+def test_discounted_return(tmp_path):
+    with MetricsLogger(tmp_path, "r", "mock", COMPONENT_NAMES, gamma=0.5) as log:
+        log.begin_episode("e", "initial")
+        for _ in range(3):
+            log.log_step(0.0, 0, 0, 1.0, {})
+        row = log.end_episode(False, True, "max_steps")
+    assert float(row["return"]) == 3.0 and float(row["discounted_return"]) == pytest.approx(1.75)

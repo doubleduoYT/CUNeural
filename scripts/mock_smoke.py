@@ -23,10 +23,10 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from cuneural.envs.mock_grid import MockGridEnv  # noqa: E402
+from cuneural.envs.mock_grid import MockGridEnv, default_reward_config  # noqa: E402
 from cuneural.metrics import MetricsLogger  # noqa: E402
 from cuneural.recording import SegmentedRecorder, ffmpeg_available  # noqa: E402
-from cuneural.rewards import COMPONENT_NAMES  # noqa: E402
+from cuneural.rewards import COMPONENT_NAMES, check_trainer_gamma  # noqa: E402
 
 
 def run_episodes(env, policy, n, log: MetricsLogger, tag: str, rec=None, seed0=10_000):
@@ -71,6 +71,7 @@ def main():
     ap.add_argument("--eval-episodes", type=int, default=20)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", default="runs/mock_smoke")
+    ap.add_argument("--gamma", type=float, default=0.99)
     args = ap.parse_args()
 
     from stable_baselines3 import PPO
@@ -80,16 +81,20 @@ def main():
     out = Path(args.out) / run_id
     out.mkdir(parents=True, exist_ok=True)
 
-    env = MockGridEnv()
+    # Shaping gamma must equal the PPO discount (policy invariance of PBRS).
+    reward_cfg = default_reward_config()
+    reward_cfg.gamma = args.gamma
+    check_trainer_gamma(reward_cfg, args.gamma)
+    env = MockGridEnv(reward_config=reward_cfg)
     rng = np.random.default_rng(args.seed)
-    log = MetricsLogger(out, run_id, "mock", COMPONENT_NAMES)
+    log = MetricsLogger(out, run_id, "mock", COMPONENT_NAMES, gamma=args.gamma)
 
     t0 = time.time()
     random_res = run_episodes(env, lambda o: int(rng.integers(env.action_space.n)),
                               args.eval_episodes, log, "random")
 
-    vec = make_vec_env(MockGridEnv, n_envs=4, seed=args.seed)
-    model = PPO("CnnPolicy", vec, n_steps=256, batch_size=256, n_epochs=4, gamma=0.99,
+    vec = make_vec_env(MockGridEnv, n_envs=4, seed=args.seed, env_kwargs={"reward_config": reward_cfg})
+    model = PPO("CnnPolicy", vec, n_steps=256, batch_size=256, n_epochs=4, gamma=args.gamma,
                 learning_rate=3e-4, ent_coef=0.01, seed=args.seed, verbose=0, device="cpu",
                 policy_kwargs={"normalize_images": True})
     t_train = time.time()
@@ -106,6 +111,7 @@ def main():
                                 prefix="ppo_eval", segment_seconds=30)
     ppo_res = run_episodes(env, lambda o: int(model.predict(o, deterministic=True)[0]),
                            args.eval_episodes, log, "ppo", rec=rec)
+    cadence = rec.cadence() if rec else None
     segs = rec.close() if rec else []
     log.close()
 
@@ -118,6 +124,12 @@ def main():
         "total_seconds": round(time.time() - t0, 1),
         "random": summarise(random_res),
         "ppo_reloaded_checkpoint": summarise(ppo_res),
+        "gamma": args.gamma,
+        "recording_scope": "evaluation episodes only (training frames are not recorded)",
+        "capture_cadence": None if cadence is None else {
+            "frames": cadence.frames, "measured_fps": round(cadence.measured_fps, 1),
+            "nominal_fps": cadence.nominal_fps,
+            "note": "mock renders faster than real time; video plays at nominal fps"},
         "video_segments": [{"file": s.path.name, "frames": s.frames, "duration_s": s.duration_s} for s in segs],
         "note": "MockGridEnv is deterministic; eval seeds do not change the layout (no held-out generalisation).",
     }

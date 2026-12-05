@@ -6,6 +6,12 @@ checks ffmpeg's exit code and probes every segment with ffprobe; it returns
 only segments that ffprobe can read and raises :class:`RecordingError` if
 ffmpeg failed. Each file's container metadata records the ``data_source``
 label ("actual"/"mock") so mock footage is never mistaken for real gameplay.
+
+Safety: the recorder refuses to start if files matching its output pattern
+already exist (no silent overwrite, no stale segments counted). ffmpeg's
+stderr goes to a log file, not a pipe, so a chatty encoder cannot block the
+writer. ``write()`` records wall-clock timestamps so the *measured* capture
+cadence can be compared with the nominal encoding fps.
 """
 
 from __future__ import annotations
@@ -13,6 +19,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -33,6 +40,15 @@ class SegmentInfo:
     width: int
     height: int
     data_source: str
+
+
+@dataclass
+class CadenceStats:
+    frames: int
+    wall_seconds: float
+    measured_fps: float
+    nominal_fps: float
+    max_gap_s: float
 
 
 def ffmpeg_available() -> bool:
@@ -83,9 +99,15 @@ class SegmentedRecorder:
         stem = f"{prefix}_{data_source}"
         self.pattern = str(self.out_dir / f"{stem}_%04d.{container}")
         self._glob = f"{stem}_*.{container}"
+        existing = sorted(self.out_dir.glob(self._glob))
+        if existing:
+            raise RecordingError(f"refusing to overwrite/mix existing segments: {[e.name for e in existing[:3]]}; "
+                                 "use a unique prefix or out_dir")
+        self.log_path = self.out_dir / f"{stem}.ffmpeg.log"
+        self._timestamps: list[float] = []
         seg_fmt = "matroska" if container == "mkv" else "mp4"
         cmd = [
-            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-n",
             "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{width}x{height}",
             "-r", f"{fps}", "-i", "pipe:0",
             "-c:v", codec, "-pix_fmt", "yuv420p",
@@ -103,11 +125,20 @@ class SegmentedRecorder:
             # Fragmented MP4 stays readable if the process is killed mid-segment.
             cmd += ["-segment_format_options", "movflags=+frag_keyframe+empty_moov+default_base_moof"]
         cmd += [self.pattern]
+        self._log = open(self.log_path, "wb")
         self._proc: Optional[subprocess.Popen] = subprocess.Popen(
-            cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
+            cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=self._log
         )
 
-    def write(self, frame: np.ndarray) -> None:
+    def _stderr_tail(self) -> str:
+        try:
+            if not self._log.closed:
+                self._log.flush()
+            return self.log_path.read_bytes()[-500:].decode(errors="replace").strip()
+        except OSError:
+            return ""
+
+    def write(self, frame: np.ndarray, timestamp: Optional[float] = None) -> None:
         if self._proc is None:
             raise RecordingError("recorder already closed")
         f = np.asarray(frame)
@@ -115,10 +146,27 @@ class SegmentedRecorder:
             raise ValueError(f"expected uint8 frame {(self.height, self.width, 3)}, got {f.dtype} {f.shape}")
         try:
             self._proc.stdin.write(np.ascontiguousarray(f).tobytes())
-        except BrokenPipeError as e:
-            err = self._proc.stderr.read().decode(errors="replace") if self._proc.stderr else ""
-            raise RecordingError(f"ffmpeg pipe closed: {err.strip()[:500]}") from e
+        except (BrokenPipeError, OSError) as e:
+            proc, self._proc = self._proc, None
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            self._log.close()
+            raise RecordingError(f"ffmpeg pipe closed (exit {proc.returncode}): {self._stderr_tail()}") from e
         self.frames_written += 1
+        self._timestamps.append(time.monotonic() if timestamp is None else float(timestamp))
+
+    def cadence(self) -> CadenceStats:
+        ts = self._timestamps
+        wall = ts[-1] - ts[0] if len(ts) > 1 else 0.0
+        gaps = np.diff(ts) if len(ts) > 1 else np.zeros(1)
+        return CadenceStats(
+            frames=len(ts), wall_seconds=wall,
+            measured_fps=(len(ts) - 1) / wall if wall > 0 else 0.0,
+            nominal_fps=self.fps, max_gap_s=float(gaps.max()),
+        )
 
     def close(self, timeout: float = 120.0) -> list[SegmentInfo]:
         if self._proc is None:
@@ -129,13 +177,17 @@ class SegmentedRecorder:
         except BrokenPipeError:
             pass
         try:
-            _, err = proc.communicate(timeout=timeout)
+            proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
             proc.kill()
-            proc.communicate()
+            proc.wait()
+            self._log.close()
             raise RecordingError("ffmpeg did not finish within timeout; killed")
+        finally:
+            if not self._log.closed:
+                self._log.close()
         if proc.returncode != 0:
-            raise RecordingError(f"ffmpeg exited {proc.returncode}: {err.decode(errors='replace').strip()[:500]}")
+            raise RecordingError(f"ffmpeg exited {proc.returncode}: {self._stderr_tail()}")
         return self.verify()
 
     def verify(self) -> list[SegmentInfo]:

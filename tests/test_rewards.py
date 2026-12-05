@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from cuneural.envs.mock_grid import MockGridEnv
-from cuneural.rewards import RewardComposer, RewardConfig, frame_signature
+from cuneural.rewards import RewardComposer, RewardConfig, check_trainer_gamma, frame_signature
 
 D, U, L, R, N = 2, 1, 3, 4, 0
 TO_GOAL = [D, D, R, R, R, U, U, R, R]
@@ -53,13 +53,94 @@ def test_hurt_then_heal_loop_is_not_profitable(gamma):
     assert total <= 1e-9
 
 
-def test_missing_status_signal_is_not_guessed():
+def test_missing_status_signal_keeps_last_observed_anchor():
     rc = RewardComposer(RewardConfig(status_weights={"health": 1.0}, gamma=1.0, stagnation_steps=None))
     rc.reset(status={"health": 0.5})
-    assert rc.step(status={}).components["status_shaping"] == 0.0          # unknown now
-    assert rc.step(status={"health": 0.9}).components["status_shaping"] == 0.0  # unknown before
-    assert rc.step(status={"health": 1.0}).components["status_shaping"] == pytest.approx(0.1)
+    assert rc.step(status={}).components["status_shaping"] == 0.0             # not observed: no reward
     assert rc.step(status={"health": float("nan")}).components["status_shaping"] == 0.0
+    # compared with the last *observed* value (0.5), not with "unknown"
+    assert rc.step(status={"health": 0.9}).components["status_shaping"] == pytest.approx(0.4)
+
+
+def test_first_observation_is_anchored_without_reward():
+    rc = RewardComposer(RewardConfig(status_weights={"health": 1.0}, gamma=1.0, stagnation_steps=3))
+    rc.reset(signature="x")  # health unknown at reset
+    first = rc.step("x", {"health": 1.0})
+    assert first.components["status_shaping"] == 0.0
+    assert rc.step("x", {"health": 1.0}).total == 0.0
+
+
+@pytest.mark.parametrize("gamma", [0.9, 0.99, 1.0])
+def test_hiding_injury_behind_unobserved_gap_is_not_profitable(gamma):
+    # ChatGPT review case: reset at 1.0, then None -> 0.2 -> 1.0
+    rc = RewardComposer(RewardConfig(status_weights={"health": 1.0}, gamma=gamma, stagnation_steps=None))
+    rc.reset(status={"health": 1.0})
+    total = 0.0
+    for _ in range(20):
+        for h in (None, None, 0.2, None, 1.0):
+            total += rc.step(status={"health": h}).total
+    assert total <= 1e-9
+
+
+def test_terminal_after_gap_uses_last_observed_value():
+    rc = RewardComposer(RewardConfig(status_weights={"health": 1.0}, gamma=0.99, stagnation_steps=None))
+    rc.reset(status={"health": 0.6})
+    rc.step(status={})
+    assert rc.step(status={}, terminated=True).components["status_shaping"] == pytest.approx(-0.6)
+
+
+def test_trainer_gamma_must_match():
+    cfg = RewardConfig(gamma=0.99)
+    check_trainer_gamma(cfg, 0.99)
+    with pytest.raises(ValueError):
+        check_trainer_gamma(cfg, 0.95)
+
+
+def test_exhausted_novelty_cap_does_not_prevent_stagnation():
+    rc = RewardComposer(RewardConfig(novelty_reward=1.0, novelty_cap_per_episode=2.0, stagnation_steps=5))
+    rc.reset(signature=-1)
+    out = [rc.step(i) for i in range(20)]  # every frame "new", but cap is 2
+    assert sum(o.components["novelty"] for o in out) == 2.0
+    assert out[6].stagnated  # steps 2..6 are unpaid -> stagnation
+
+
+def test_menu_toggle_between_two_screens_stagnates():
+    rc = RewardComposer(RewardConfig(novelty_reward=0.1, stagnation_steps=10))
+    rc.reset(signature="world")
+    out = [rc.step(sig) for sig in ["menu", "world"] * 20]
+    assert sum(o.total for o in out) == pytest.approx(0.1)
+    assert any(o.stagnated for o in out[:12])
+
+
+def _shake_paid(tolerance):
+    rng = np.random.default_rng(3)
+    base = rng.integers(60, 200, (8, 8)).repeat(8, 0).repeat(8, 1).astype(np.uint8)
+    rc = RewardComposer(RewardConfig(novelty_reward=1.0, novelty_tolerance=tolerance, stagnation_steps=None))
+    rc.reset(signature=frame_signature(base))
+    paid = 0.0
+    for _ in range(50):
+        shaken = np.clip(base.astype(int) + rng.integers(-4, 5, base.shape), 0, 255).astype(np.uint8)
+        paid += rc.step(frame_signature(shaken)).total
+    return paid
+
+
+def test_camera_shake_flips_quantisation_without_tolerance():
+    # Documents the weakness of exact matching (found in review follow-up).
+    assert _shake_paid(0) > 0.0
+
+
+def test_camera_shake_does_not_create_novelty_with_tolerance():
+    assert _shake_paid(1) == 0.0
+
+
+def test_tolerance_still_detects_real_movement():
+    a = np.full((64, 64), 40, np.uint8)
+    b = a.copy()
+    b[16:32, 16:32] = 255
+    rc = RewardComposer(RewardConfig(novelty_reward=1.0, novelty_tolerance=1, stagnation_steps=None))
+    rc.reset(signature=frame_signature(a, levels=16))
+    assert rc.step(frame_signature(b, levels=16)).components["novelty"] == 1.0
+    assert rc.step(frame_signature(a, levels=16)).components["novelty"] == 0.0
 
 
 def test_milestone_paid_once_and_unknown_events_ignored():
@@ -99,6 +180,10 @@ def test_new_best_status_is_progress():
 
 
 def test_invalid_configs_rejected():
+    for bad in ({"status_scale": -1.0}, {"novelty_reward": float("nan")},
+                {"milestones": {"x": float("inf")}}, {"status_weights": {"h": float("nan")}}):
+        with pytest.raises(ValueError):
+            RewardConfig(**bad)
     with pytest.raises(ValueError):
         RewardConfig(status_weights={"health": -1.0})
     with pytest.raises(ValueError):

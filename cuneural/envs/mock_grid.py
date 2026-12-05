@@ -48,6 +48,7 @@ def default_reward_config() -> RewardConfig:
     return RewardConfig(
         novelty_reward=0.1,
         novelty_cap_per_episode=5.0,
+        novelty_tolerance=1,
         status_weights={"health": 1.0},
         gamma=0.99,
         milestones={"layer_2_reached": 1.0},
@@ -94,7 +95,7 @@ class MockGridEnv(gym.Env):
         return frame
 
     def _signature(self) -> bytes:
-        return frame_signature(self._play_area(), grid=(self.rows, self.cols), levels=8)
+        return frame_signature(self._play_area(), grid=(self.rows, self.cols), levels=16)
 
     def _status(self) -> dict:
         return {"health": self.health}
