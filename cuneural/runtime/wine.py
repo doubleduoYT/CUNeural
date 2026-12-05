@@ -30,16 +30,29 @@ def find_wine() -> Optional[str]:
     return None
 
 
+WINESERVER_CANDIDATES = (
+    "/usr/lib/wine/wineserver64",               # Ubuntu wine 9.x
+    "/usr/lib/wine/wineserver",
+    "/usr/lib/x86_64-linux-gnu/wine/wineserver",  # Ubuntu wine 10.x (measured on ubuntu-26.04)
+    "/usr/libexec/wine/wineserver",
+    "/opt/wine-stable/bin/wineserver",          # WineHQ packages
+    "/opt/wine-staging/bin/wineserver",
+)
+
+
 def find_wineserver() -> Optional[str]:
-    """Locate wineserver; its path differs between Wine 9 and 10 packaging."""
-    for cand in ("wineserver", "/usr/lib/wine/wineserver64", "/usr/lib/wine/wineserver"):
-        p = shutil.which(cand) or (cand if os.path.isfile(cand) else None)
-        if p:
-            return p
-    import glob
-    hits = sorted(glob.glob("/usr/lib/**/wineserver*", recursive=True) + glob.glob("/opt/wine*/bin/wineserver"))
-    hits = [h for h in hits if os.path.isfile(h) and os.access(h, os.X_OK)]
-    return hits[0] if hits else None
+    """Locate wineserver from a fixed list of known locations.
+
+    Deliberately no recursive filesystem search: a recursive glob over /usr/lib
+    hung a GitHub runner for 27 minutes (it follows directory symlinks).
+    """
+    p = shutil.which("wineserver")
+    if p:
+        return p
+    for cand in WINESERVER_CANDIDATES:
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return None
 
 
 def ensure_runtime_dir() -> dict:

@@ -82,6 +82,7 @@ jobs:
 
       - name: Wine compatibility probe (notepad, no game)
         if: env.MODE == 'wine-compat'
+        timeout-minutes: 15
         run: |
           python scripts/runtime_probe.py --config configs/wine_notepad.json --out "$OUT" --save-media "$OUT/media"
           CUNEURAL_TEST_WINE=1 CUNEURAL_REQUIRE_XVFB=1 python -m pytest -q -rs -s tests/test_runtime.py
@@ -131,6 +132,7 @@ jobs:
 
       - name: Real game probe
         if: env.MODE != 'wine-compat'
+        timeout-minutes: 25
         run: |
           media=(); [ "$PUBLISH_MEDIA" = true ] && media=(--save-media "$OUT/media")
           python scripts/runtime_probe.py --config "$CONFIG" --game-exe "$CU_GAME_EXE" \
@@ -138,6 +140,7 @@ jobs:
 
       - name: Real game training (bounded)
         if: env.MODE == 'train'
+        timeout-minutes: 75
         env:
           IN_STEPS: ${{ inputs.timesteps }}
           IN_MIN: ${{ inputs.max_minutes }}

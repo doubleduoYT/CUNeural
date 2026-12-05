@@ -58,7 +58,11 @@ def main():
     ap.add_argument("--hold", type=float, default=0.6, help="seconds to hold each action")
     ap.add_argument("--save-media", default=None, help="directory for PNG frames (private use only)")
     ap.add_argument("--out", default="runs/probe")
+    ap.add_argument("--hang-dump-seconds", type=float, default=600.0,
+                    help="dump all thread stacks to stderr if still running after this long")
     args = ap.parse_args()
+    import faulthandler
+    faulthandler.dump_traceback_later(args.hang_dump_seconds, repeat=True)
 
     cfg = GameConfig.load(args.config)
     if args.game_exe:
@@ -85,6 +89,7 @@ def main():
         env = RealGameEnv(cfg)
         mark("display", display=env.display, screen=list(cfg.screen))
         if cfg.use_wine:
+            print("running diagnostics ...", flush=True)
             mark("diagnostics", **diagnostics(env._prefix))
         obs, info = env.reset()
         mark("launch", seconds=round(info["launch_seconds"], 2), window=info["window"],
