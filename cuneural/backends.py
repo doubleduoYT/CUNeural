@@ -1,0 +1,133 @@
+"""Backends expose public observations and perform one policy-selected action."""
+import subprocess
+import time
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+
+class Mock:
+    """Synthetic seeded platform course for testing the RL pipeline."""
+
+    def reset(self, rng):
+        self.position = 0
+        self.frontier = 0
+        self.pits = sorted(rng.choice(np.arange(5, 23), size=2, replace=False))
+        return self.frame(), {"distance": 0}
+
+    def step(self, action):
+        self.position = max(0, self.position + {"left": -1, "right": 1, "jump_right": 2}.get(action["name"], 0))
+        dead = self.position in self.pits and action["name"] != "jump_right"
+        goal = self.position >= 26 and not dead
+        progress = max(0, self.position - self.frontier) if not dead else 0
+        self.frontier += progress
+        return self.frame(), {
+            "death": dead, "goal": goal, "progress": progress,
+            "distance": self.frontier, "death_cause": "pit" if dead else None,
+        }
+
+    def frame(self):
+        frame = np.full((84, 156, 3), (42, 29, 23), dtype=np.uint8)
+        frame[60:70] = (98, 153, 65)
+        for pit in self.pits:
+            frame[60:70, pit * 5:pit * 5 + 5] = (42, 29, 23)
+        x = min(self.position * 5, 150)
+        frame[50:60, x:x + 5] = (55, 208, 251)
+        frame[35:60, 130:133] = (210, 190, 120)
+        return frame
+
+    def close(self):
+        pass
+
+
+class Vision:
+    """Read a dedicated display and send external keyboard/mouse input."""
+
+    def __init__(self, settings, tick, base):
+        from mss import MSS
+
+        self.tick = tick
+        self.settings = settings
+        self.screen = MSS()
+        left, top, width, height = settings["region"]
+        self.region = dict(left=left, top=top, width=width, height=height)
+        self.templates = {}
+        for name, spec in settings["templates"].items():
+            path = Path(spec["file"])
+            if not path.is_absolute():
+                path = base / path
+            template = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+            if template is None or template.std() < 1:
+                raise ValueError(f"Unreadable or uniform template: {path}")
+            x, y, w, h = spec.get("region", [0, 0, width, height])
+            if min(x, y) < 0 or x+w > width or y+h > height or template.shape[0] > h or template.shape[1] > w:
+                raise ValueError(f"Invalid template region: {name}")
+            self.templates[name] = (template, (x, y, w, h), spec.get("threshold", 0.9))
+        if "playing" not in self.templates or "death" not in self.templates:
+            raise ValueError("Vision requires calibrated playing and death templates.")
+
+    def frame(self):
+        return np.asarray(self.screen.grab(self.region))[:, :, :3].copy()
+
+    def detect(self, frame):
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        return {
+            name: bool(cv2.matchTemplate(gray[y:y+h, x:x+w], pattern, cv2.TM_CCOEFF_NORMED).max() >= threshold)
+            for name, (pattern, (x, y, w, h), threshold) in self.templates.items()
+        }
+
+    def input(self, action):
+        keys = action.get("keys", [])
+        commands = []
+        if "mouse" in action:
+            x, y = action["mouse"]
+            if not (0 <= x <= 1 and 0 <= y <= 1):
+                raise ValueError("Mouse coordinates must lie in [0, 1].")
+            commands += [
+                "mousemove",
+                str(self.region["left"] + round(x * (self.region["width"] - 1))),
+                str(self.region["top"] + round(y * (self.region["height"] - 1))),
+            ]
+        for key in keys:
+            commands += ["keydown", key]
+        if "click" in action:
+            button = {"left": "1", "middle": "2", "right": "3"}[action["click"]]
+            commands += ["click", button]
+        try:
+            if commands:
+                subprocess.run(["xdotool", *commands], check=True, timeout=5)
+            time.sleep(action.get("seconds", self.tick))
+        finally:
+            if keys:
+                subprocess.run(["xdotool", "keyup", *keys], check=True, timeout=5)
+
+    def reset(self, rng):
+        deadline = time.monotonic() + self.settings.get("reset_timeout", 45)
+        fired = set()
+        while time.monotonic() < deadline:
+            frame = self.frame()
+            state = self.detect(frame)
+            if state["playing"] and not any(state.get(key) for key in ("death", "goal", "menu")):
+                return frame, {"detected": state}
+            for route in self.settings["reset_routes"]:
+                trigger = route["when"]
+                if state[trigger] and trigger not in fired:
+                    for action in route["actions"]:
+                        self.input(action)
+                    fired.add(trigger)
+                    break
+            time.sleep(0.2)
+        raise RuntimeError("Gameplay template never matched. Check game focus, menus, display size, and profile.")
+
+    def step(self, action):
+        self.input(action)
+        frame = self.frame()
+        state = self.detect(frame)
+        return frame, {
+            "death": state["death"], "goal": state.get("goal", False),
+            "detected": state, "death_cause": "unknown" if state["death"] else None,
+        }
+
+    def close(self):
+        self.screen.close()

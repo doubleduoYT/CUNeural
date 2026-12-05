@@ -1,0 +1,131 @@
+name: CUNeural training
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [mock, calibrate, vision]
+        default: mock
+      model:
+        type: choice
+        options: [cnn, mlp, lstm]
+        default: cnn
+      steps:
+        type: number
+        default: 1024
+      train_seconds:
+        type: number
+        default: 300
+      record_seconds:
+        type: number
+        default: 300
+      resume_run:
+        description: Previous successful run ID in this repository
+        type: string
+        required: false
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: cuneural-${{ github.ref }}-${{ inputs.mode || 'ci' }}
+  cancel-in-progress: false
+jobs:
+  train:
+    name: ${{ inputs.mode || 'ci' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      MODE: ${{ inputs.mode || 'ci' }}
+      MODEL: ${{ inputs.model || 'cnn' }}
+      TRAIN_STEPS: ${{ inputs.steps || 1024 }}
+      TRAIN_SECONDS: ${{ inputs.train_seconds || 300 }}
+      RECORD_SECONDS: ${{ inputs.record_seconds || 300 }}
+      RESUME_RUN: ${{ inputs.resume_run }}
+      OMP_NUM_THREADS: 2
+      MKL_NUM_THREADS: 2
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: bash scripts/install.sh
+      - run: .venv/bin/python -m pytest -q
+      - name: Validate inputs
+        run: |
+          [[ "$TRAIN_STEPS" =~ ^[0-9]{1,7}$ && "$TRAIN_STEPS" -ge 1 && "$TRAIN_STEPS" -le 1000000 ]]
+          [[ "$TRAIN_SECONDS" =~ ^[0-9]{1,4}$ && "$TRAIN_SECONDS" -ge 1 && "$TRAIN_SECONDS" -le 900 ]]
+          [[ "$RECORD_SECONDS" =~ ^[0-9]{1,4}$ && "$RECORD_SECONDS" -ge 1 && "$RECORD_SECONDS" -le 600 ]]
+          [[ -z "$RESUME_RUN" || "$RESUME_RUN" =~ ^[0-9]{1,20}$ ]]
+      - uses: actions/download-artifact@v4
+        if: inputs.resume_run != '' && (inputs.mode == 'mock' || inputs.mode == 'vision')
+        with:
+          name: cuneural-${{ inputs.mode }}
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.resume_run }}
+          path: runs/resume
+      - name: Mock PPO training and evaluation
+        if: inputs.mode == 'mock' || github.event_name != 'workflow_dispatch'
+        run: |
+          resume=()
+          if [[ -n "$RESUME_RUN" ]]; then
+            test -f runs/resume/latest.zip
+            resume=(--checkpoint runs/resume/latest.zip)
+          fi
+          .venv/bin/python -m cuneural.cli train --config configs/mock.json --out runs/mock --model "$MODEL" --steps "$TRAIN_STEPS" --seconds "$TRAIN_SECONDS" --save-every 128 "${resume[@]}"
+          .venv/bin/python -m cuneural.cli evaluate --config configs/mock.json --out runs/mock --model "$MODEL" --checkpoint runs/mock/latest.zip
+      - name: Install Wine and virtual display
+        if: inputs.mode == 'vision' || inputs.mode == 'calibrate'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends wine wine64 xvfb xauth x11-utils xdotool ffmpeg libgl1-mesa-dri fonts-liberation
+      - name: Fetch and verify private archives
+        if: inputs.mode == 'vision' || inputs.mode == 'calibrate'
+        env:
+          DRIVE_SERVICE_ACCOUNT_JSON: ${{ secrets.DRIVE_SERVICE_ACCOUNT_JSON }}
+          GAME_DRIVE_ID: ${{ secrets.GAME_DRIVE_ID }}
+          GAME_SHA256: ${{ secrets.GAME_SHA256 || '06864e335eed2cf8dc7faa7eee577297303b800f1e2b51e54bdfe1891744b431' }}
+          PROFILE_DRIVE_ID: ${{ secrets.PROFILE_DRIVE_ID }}
+          PROFILE_SHA256: ${{ secrets.PROFILE_SHA256 }}
+        run: |
+          .venv/bin/python scripts/prepare_game.py --id-env GAME_DRIVE_ID --sha-env GAME_SHA256 --target private/game
+          if [[ "$MODE" == vision ]]; then
+            .venv/bin/python scripts/prepare_game.py --id-env PROFILE_DRIVE_ID --sha-env PROFILE_SHA256 --target private/profile
+          fi
+      - name: Start game and run Vision
+        if: inputs.mode == 'vision' || inputs.mode == 'calibrate'
+        env:
+          GAME_EXE: ${{ secrets.GAME_EXE }}
+          GAME_WINDOW: ${{ secrets.GAME_WINDOW }}
+        run: |
+          if [[ -n "$RESUME_RUN" && "$MODE" == vision ]]; then test -f runs/resume/latest.zip; fi
+          bash scripts/run_vision.sh "$MODE"
+      - name: Generate performance dashboard
+        if: always()
+        run: |
+          for folder in runs/mock runs/vision; do
+            if [[ -f "$folder/training.jsonl" ]]; then .venv/bin/python scripts/report.py "$folder"; fi
+          done
+      - uses: actions/upload-artifact@v4
+        if: always() && (inputs.mode == 'mock' || github.event_name != 'workflow_dispatch')
+        with:
+          name: cuneural-mock
+          path: runs/mock/
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: always() && (inputs.mode == 'vision' || inputs.mode == 'calibrate')
+        with:
+          name: cuneural-${{ inputs.mode }}
+          path: |
+            runs/vision/*.json
+            runs/vision/*.jsonl
+            runs/vision/*.html
+            runs/vision/*.png
+            runs/vision/*.mp4
+            runs/vision/events/*.mp4
+            runs/vision/*.zip
+            runs/vision/tb/
+            runs/vision/xvfb.log
+          retention-days: 7

@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+.env*
+game/
+private/
+runs/
+checkpoints/
+*.exe
+*.dll
+*.zip
+*.7z
+*.mp4
+*.onnx

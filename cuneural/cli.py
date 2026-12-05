@@ -1,0 +1,321 @@
+import argparse
+import hashlib
+import json
+import time
+from collections import deque
+from functools import partial
+from pathlib import Path
+
+import cv2
+import numpy as np
+import psutil
+import torch
+from sb3_contrib import RecurrentPPO
+from stable_baselines3 import PPO
+from stable_baselines3.common.callbacks import BaseCallback, CheckpointCallback
+from stable_baselines3.common.monitor import Monitor
+from stable_baselines3.common.vec_env import DummyVecEnv
+
+from .env import Survivor
+
+
+def write_json(path, data):
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
+def fingerprint(config, base):
+    digest = hashlib.sha256(json.dumps(config, sort_keys=True).encode())
+    for name, item in sorted(config.get("vision", {}).get("templates", {}).items()):
+        digest.update(name.encode())
+        digest.update(hashlib.sha256((base / item["file"]).read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def make_env(config, base):
+    return Monitor(Survivor(config, base))
+
+
+class Telemetry(BaseCallback):
+    def __init__(self, path, seconds):
+        super().__init__()
+        self.path = path
+        self.seconds = seconds
+        self.returns = deque(maxlen=30)
+        self.lengths = deque(maxlen=30)
+        self.starts = 0
+        self.episodes = 0
+        self.goals = 0
+        self.last_log = -float("inf")
+        self.process = psutil.Process()
+        self.process.cpu_percent()
+
+    def _on_training_start(self):
+        self.start = time.monotonic()
+        self.starts = self.num_timesteps
+
+    def _on_step(self):
+        for info in self.locals["infos"]:
+            if "episode" in info:
+                self.episodes += 1
+                self.goals += int(info.get("goal", False))
+                self.returns.append(info["episode"]["r"])
+                self.lengths.append(info["episode"]["l"])
+        elapsed = time.monotonic() - self.start
+        if elapsed - self.last_log >= 5:
+            self.last_log = elapsed
+            info = self.locals["infos"][0]
+            data = {
+                "steps": self.num_timesteps, "seconds": round(elapsed, 2),
+                "steps_per_second": round((self.num_timesteps - self.starts) / max(elapsed, 0.001), 2),
+                "action": info["action"], "distance": info.get("distance"),
+                "death_cause": info.get("death_cause"),
+                "episodes": self.episodes, "goal_rate": self.goals / max(self.episodes, 1),
+                "mean_return": float(np.mean(self.returns)) if self.returns else None,
+                "mean_survival_steps": float(np.mean(self.lengths)) if self.lengths else None,
+                "cpu_percent": self.process.cpu_percent(),
+                "ram_mib": round(self.process.memory_info().rss / 2**20, 1),
+                "cuda_allocated_mib": round(torch.cuda.memory_allocated() / 2**20, 1) if torch.cuda.is_available() else None,
+            }
+            print(json.dumps(data), flush=True)
+            with self.path.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(data) + "\n")
+        return not self.seconds or elapsed < self.seconds
+
+
+ALGORITHMS = {
+    "mlp": (PPO, "MlpPolicy"),
+    "cnn": (PPO, "CnnPolicy"),
+    "lstm": (RecurrentPPO, "CnnLstmPolicy"),
+}
+
+
+def train(args, config, base, metadata):
+    algorithm, policy = ALGORITHMS[args.model]
+    settings = config["ppo"].copy()
+    count = settings.pop("n_envs")
+    architecture = settings.pop("net_arch")
+    if config["backend"] == "vision" and count != 1:
+        raise ValueError("Vision uses one dedicated display per process.")
+    env = DummyVecEnv([partial(make_env, config, base) for _ in range(count)])
+    try:
+        if args.checkpoint:
+            previous = json.loads(args.checkpoint.with_suffix(".json").read_text())
+            if previous != metadata:
+                raise ValueError("Checkpoint and profile differ.")
+            agent = algorithm.load(args.checkpoint, env=env, device=args.device, tensorboard_log=str(args.out / "tb"))
+        else:
+            agent = algorithm(
+                policy, env, **settings, policy_kwargs={"net_arch": architecture},
+                tensorboard_log=str(args.out / "tb"), device=args.device, seed=config["seed"],
+            )
+        write_json(args.out / "latest.json", metadata)
+        class ProfileCheckpoint(CheckpointCallback):
+            def _on_step(self):
+                result = super()._on_step()
+                if self.n_calls % self.save_freq == 0:
+                    write_json(Path(self._checkpoint_path(extension="json")), metadata)
+                return result
+
+        periodic = ProfileCheckpoint(max(1, args.save_every // count), str(args.out), name_prefix="checkpoint")
+        agent.learn(
+            total_timesteps=args.steps, reset_num_timesteps=not bool(args.checkpoint),
+            callback=[periodic, Telemetry(args.out / "training.jsonl", args.seconds)],
+        )
+        agent.save(args.out / "latest")
+        if not agent._n_updates:
+            raise RuntimeError("No PPO optimizer update completed. Increase the time budget.")
+        losses = {key: float(value) for key, value in agent.logger.name_to_value.items() if key.startswith("train/")}
+        write_json(args.out / "training_summary.json", {
+            **metadata, "steps": agent.num_timesteps,
+            "completed_optimizer_epochs": agent._n_updates, "last_train_metrics": losses,
+        })
+    finally:
+        env.close()
+
+
+def video_writer(folder, env):
+    fps = 1 / env.config.get("tick_seconds", 0.17)
+    width, height = env.render().shape[1::-1]
+    size = (width, height + 56)
+    writer = cv2.VideoWriter(str(folder / "capture.avi"), cv2.VideoWriter_fourcc(*"MJPG"), fps, size)
+    if not writer.isOpened():
+        raise RuntimeError("Could not create replay.")
+    return Replay(writer, fps)
+
+
+class Replay:
+    def __init__(self, writer, fps):
+        self.writer = writer
+        self.fps = fps
+        self.start = time.monotonic()
+        self.count = 0
+        self.last = None
+
+    def write(self, frame):
+        target = int((time.monotonic() - self.start) * self.fps)
+        previous = frame if self.last is None else self.last
+        while self.count < target:
+            self.writer.write(previous)
+            self.count += 1
+        self.last = frame
+
+    def release(self):
+        if self.last is not None:
+            self.write(self.last)
+        self.writer.release()
+
+
+def action_probabilities(agent, observation, state, first):
+    tensor = agent.policy.obs_to_tensor(observation)[0]
+    with torch.no_grad():
+        if isinstance(agent, RecurrentPPO):
+            lstm = agent.policy.lstm_actor
+            carried = state or tuple(
+                np.zeros((lstm.num_layers, 1, lstm.hidden_size), dtype=np.float32) for _ in range(2)
+            )
+            distribution, _ = agent.policy.get_distribution(
+                tensor, tuple(torch.as_tensor(item, device=agent.device) for item in carried),
+                torch.as_tensor(first, dtype=torch.float32, device=agent.device),
+            )
+        else:
+            distribution = agent.policy.get_distribution(tensor)
+    return distribution.distribution.probs.cpu().numpy()[0]
+
+
+def run_episode(env, agent, seed, writer=None, until=None, model_label="random"):
+    started = time.monotonic()
+    rng = np.random.default_rng(seed)
+    observation, _ = env.reset(seed=seed)
+    ended = False
+    total = 0.0
+    elapsed_inference = []
+    history = deque(maxlen=4)
+    state = None
+    first = np.ones(1, dtype=bool)
+    reward = 0.0
+    info = {}
+    while not ended and (until is None or time.monotonic() < until):
+        inference = time.perf_counter()
+        if agent:
+            probabilities = action_probabilities(agent, observation, state, first) if writer else None
+            action, state = agent.predict(observation, state=state, episode_start=first, deterministic=False)
+        else:
+            action = rng.integers(env.action_space.n)
+            probabilities = np.full(env.action_space.n, 1 / env.action_space.n)
+        first[:] = False
+        elapsed_inference.append(time.perf_counter() - inference)
+        observation, reward, terminated, truncated, info = env.step(action)
+        total += reward
+        ended = terminated or truncated
+        history.append(info["action"])
+        if writer:
+            frame = cv2.cvtColor(env.render(), cv2.COLOR_RGB2BGR)
+            frame = cv2.copyMakeBorder(frame, 0, 56, 0, 0, cv2.BORDER_CONSTANT)
+            y = frame.shape[0] - 35
+            scores = " ".join(
+                f'{item["name"]}={prob:.2f}' for item, prob in zip(env.actions, probabilities)
+            )
+            lines = [
+                f'{env.config["backend"]} | stage {env.config["stage"]} | {model_label} | {info["action"]} | {reward:+.2f}',
+                scores + " | " + " ".join(history),
+            ]
+            for index, line in enumerate(lines):
+                cv2.putText(frame, line, (4, y + 20 * index), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (245, 245, 245), 1)
+            writer.write(frame)
+            if len(elapsed_inference) == 1 or len(elapsed_inference) % 30 == 0 or ended:
+                print(json.dumps({"action": info["action"], "reward": reward, "detected": info.get("detected")}), flush=True)
+    return {
+        "record_offset": time.monotonic() - writer.start if writer else None,
+        "seed": seed, "return": total, "steps": len(elapsed_inference),
+        "seconds": time.monotonic() - started,
+        "inference_ms": 1000 * float(np.mean(elapsed_inference)) if elapsed_inference else None,
+        "goal": info.get("goal", False), "death_cause": info.get("death_cause"),
+        "distance": info.get("distance"), "terminal": ended,
+    }
+
+
+def evaluate(args, config, base, metadata):
+    agent = None
+    if args.checkpoint:
+        if json.loads(args.checkpoint.with_suffix(".json").read_text()) != metadata:
+            raise ValueError("Checkpoint and profile differ.")
+        agent = ALGORITHMS[args.model][0].load(args.checkpoint, device=args.device)
+        agent.set_random_seed(args.seed)
+    env = Survivor(config, base)
+    writer = None
+    try:
+        if args.command == "record":
+            env.reset(seed=args.seed)
+            writer = video_writer(args.out, env)
+            until = time.monotonic() + args.seconds
+            rows = []
+            while time.monotonic() < until:
+                row = run_episode(env, agent, args.seed + len(rows), writer, until, args.model if agent else "random")
+                rows.append(row)
+        else:
+            policies = {"random": None}
+            if agent:
+                policies[args.model] = agent
+            rows = [
+                {"policy": name, **run_episode(env, selected, args.seed + index)}
+                for name, selected in policies.items() for index in range(args.episodes)
+            ]
+    finally:
+        if writer:
+            writer.release()
+        env.close()
+    groups = {}
+    for name in {row.get("policy", args.model if agent else "random") for row in rows}:
+        group = [row for row in rows if row.get("policy", args.model if agent else "random") == name]
+        groups[name] = {
+            "mean_return": float(np.mean([row["return"] for row in group])),
+            "std_return": float(np.std([row["return"] for row in group])),
+            "goal_rate": float(np.mean([row["goal"] for row in group])),
+        }
+    write_json(args.out / "evaluation.json", {**metadata, "summary": groups, "episodes": rows})
+    print(json.dumps(groups), flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("command", choices=["preflight", "train", "evaluate", "record"])
+    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--model", choices=ALGORITHMS, default="cnn")
+    parser.add_argument("--device", default="cpu")
+    parser.add_argument("--threads", type=int, default=2)
+    parser.add_argument("--seed", type=int, default=10000)
+    parser.add_argument("--steps", type=int, default=1024)
+    parser.add_argument("--seconds", type=float, default=0)
+    parser.add_argument("--episodes", type=int, default=10)
+    parser.add_argument("--save-every", type=int, default=1024)
+    parser.add_argument("--checkpoint", type=Path)
+    args = parser.parse_args()
+    if min(args.steps, args.threads, args.episodes, args.save_every) < 1 or args.seconds < 0:
+        parser.error("Invalid limits.")
+    if args.command == "record" and args.seconds <= 0:
+        parser.error("record requires --seconds > 0.")
+    args.out.mkdir(parents=True, exist_ok=True)
+    torch.set_num_threads(args.threads)
+    config = json.loads(args.config.read_text())
+    base = args.config.resolve().parent
+    metadata = {
+        "backend": config["backend"], "stage": config["stage"], "model": args.model,
+        "profile_sha256": fingerprint(config, base),
+    }
+    if args.command == "preflight":
+        env = Survivor(config, base)
+        try:
+            _, info = env.reset(seed=args.seed)
+            cv2.imwrite(str(args.out / "gameplay.png"), cv2.cvtColor(env.render(), cv2.COLOR_RGB2BGR))
+            write_json(args.out / "preflight.json", {**metadata, "reset": info})
+        finally:
+            env.close()
+    elif args.command == "train":
+        train(args, config, base, metadata)
+    else:
+        evaluate(args, config, base, metadata)
+
+
+if __name__ == "__main__":
+    main()
