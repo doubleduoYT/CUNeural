@@ -66,7 +66,8 @@ jobs:
       PUBLISH_MEDIA: ${{ inputs.publish_actual_media && 'true' || 'false' }}
       PUBLISH_RAW: ${{ inputs.publish_raw_diagnostics && 'true' || 'false' }}
       # push runs have no inputs: default the bridge on
-      BRIDGE_MOD: ${{ (inputs.bridge_mod == false) && 'false' || 'true' }}
+      # (null == false is true in Actions expressions, so test the event instead)
+      BRIDGE_MOD: ${{ (github.event_name != 'workflow_dispatch' || inputs.bridge_mod) && 'true' || 'false' }}
       BRIDGE_PORT: "47800"
       BEPINEX_URL: https://github.com/BepInEx/BepInEx/releases/download/v5.4.23.2/BepInEx_win_x64_5.4.23.2.zip
       BEPINEX_SHA256: f752ce4e838f4c305b9da1404b6745f2cff23b8bfd494f79f0c84d0a01f59b46
