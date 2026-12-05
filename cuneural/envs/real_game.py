@@ -131,6 +131,7 @@ class RealGameEnv(gym.Env):
         self._last_step_end = 0.0
         self.launch_count = 0
         self.last_launch_seconds: Optional[float] = None
+        self.launch_failure: Optional[dict] = None
 
     # -- process / window ----------------------------------------------------
     def _env_vars(self) -> dict:
@@ -168,6 +169,14 @@ class RealGameEnv(gym.Env):
             )
         except TimeoutError:
             rc = self.proc.returncode()
+            # Keep evidence of what *did* appear (e.g. an error dialog) before cleanup.
+            self.launch_failure = {"exit_code": rc, "windows": []}
+            for w in self.x.list_windows():
+                try:
+                    img = self.x.capture(w)
+                except Exception:
+                    img = None
+                self.launch_failure["windows"].append((w, img))
             self.proc.stop()
             self.proc = None
             raise ProcessLost(f"no game window within {self.cfg.startup_timeout}s "

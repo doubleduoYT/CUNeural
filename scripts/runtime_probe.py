@@ -46,6 +46,50 @@ def changed(a: np.ndarray, b: np.ndarray, thresh: int = 16) -> int:
     return int((np.abs(a.astype(np.int16) - b.astype(np.int16)).max(axis=2) > thresh).sum())
 
 
+def ocr(img: np.ndarray) -> str:
+    """OCR a small dialog with tesseract if installed (error dialogs, not gameplay)."""
+    import shutil
+    import subprocess
+    import tempfile
+    if img is None or not shutil.which("tesseract"):
+        return ""
+    from PIL import Image
+    with tempfile.NamedTemporaryFile(suffix=".png") as f:
+        big = Image.fromarray(img).convert("L")
+        big = big.resize((big.width * 2, big.height * 2))
+        big.save(f.name)
+        try:
+            r = subprocess.run(["tesseract", f.name, "-", "--psm", "6"], capture_output=True, text=True, timeout=60)
+        except subprocess.TimeoutExpired:
+            return ""
+    return " ".join(r.stdout.split())[:1500]
+
+
+def tail(path: Path, n: int, skip: tuple = ()) -> list[str]:
+    try:
+        lines = path.read_text(errors="replace").splitlines()
+    except OSError:
+        return []
+    lines = [ln for ln in lines if not any(k in ln for k in skip)]
+    return [ln[:300] for ln in lines[-n:]]
+
+
+def failure_diagnostics(env, out: Path) -> dict:
+    d: dict = {}
+    lf = getattr(env, "launch_failure", None) if env else None
+    if lf:
+        d["exit_code"] = lf["exit_code"]
+        d["windows"] = [{"name": w.name, "size": [w.width, w.height], "text": ocr(img)
+                         if w.width * w.height < 800 * 600 else "(large window, not OCRed)"}
+                        for w, img in lf["windows"]]
+    d["game_process_log_tail"] = tail(out / "game_process.log", 60, skip=("fixme:",))
+    prefix = getattr(getattr(env, "_prefix", None), "path", None) if env else None
+    if prefix:
+        logs = sorted(Path(prefix, "drive_c", "users").glob("*/AppData/LocalLow/*/*/Player*.log"))
+        d["unity_player_logs"] = {str(p.relative_to(prefix)): tail(p, 80) for p in logs}
+    return d
+
+
 def save_png(f: np.ndarray, path: Path) -> None:
     from PIL import Image
     Image.fromarray(f).save(path)
@@ -55,6 +99,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", required=True)
     ap.add_argument("--game-exe", default=None, help="override launch[0], relative to CU_GAME_DIR or absolute")
+    ap.add_argument("--launch-args", default=None,
+                    help="replace launch[1:] (e.g. to try another renderer flag)")
     ap.add_argument("--hold", type=float, default=0.6, help="seconds to hold each action")
     ap.add_argument("--save-media", default=None, help="directory for PNG frames (private use only)")
     ap.add_argument("--out", default="runs/probe")
@@ -68,6 +114,9 @@ def main():
     if args.game_exe:
         exe = args.game_exe if args.game_exe.startswith("/") else "{game_dir}/" + args.game_exe
         cfg.launch = [exe] + cfg.launch[1:]
+    if args.launch_args is not None:
+        import shlex
+        cfg.launch = cfg.launch[:1] + shlex.split(args.launch_args)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     cfg.log_dir = str(out)
@@ -76,7 +125,7 @@ def main():
         media.mkdir(parents=True, exist_ok=True)
 
     t_start = time.time()
-    rep: dict = {"data_source": cfg.data_source, "config": cfg.name, "started_utc": time.strftime(
+    rep: dict = {"data_source": cfg.data_source, "config": cfg.name, "launch_args": cfg.launch[1:], "started_utc": time.strftime(
         "%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "bindings_verified": cfg.bindings_verified,
         "steps": {}, "ok": False}
 
@@ -136,6 +185,11 @@ def main():
         rep["error"] = f"{type(e).__name__}: {e}"
         rep["traceback"] = traceback.format_exc()[-2000:]
         print(rep["traceback"], file=sys.stderr)
+        try:
+            rep["failure_diagnostics"] = failure_diagnostics(env, out)
+            print("FAILURE DIAGNOSTICS:\n" + json.dumps(rep["failure_diagnostics"], indent=1), flush=True)
+        except Exception as e2:
+            rep["failure_diagnostics_error"] = repr(e2)
     finally:
         if env is not None:
             held = len(env.input.held_keys)

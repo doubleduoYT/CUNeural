@@ -67,7 +67,7 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends wine64 xvfb mesa-utils libgl1-mesa-dri \
-            ffmpeg unzip p7zip-full
+            ffmpeg unzip p7zip-full tesseract-ocr
           # Wine 9.0 aborts with "free(): invalid pointer" if /run/user/<uid> is missing (measured)
           sudo install -d -m 700 -o "$(id -u)" "/run/user/$(id -u)"
           # diagnostics only (never fatal): Wine 9 vs 10 package layouts differ
@@ -146,8 +146,13 @@ jobs:
         timeout-minutes: 25
         run: |
           media=(); [ "$PUBLISH_MEDIA" = true ] && media=(--save-media "$OUT/media")
-          python scripts/runtime_probe.py --config "$CONFIG" --game-exe "$CU_GAME_EXE" \
-            --out "$OUT" "${media[@]}"
+          if python scripts/runtime_probe.py --config "$CONFIG" --game-exe "$CU_GAME_EXE" \
+               --out "$OUT" "${media[@]}"; then exit 0; fi
+          # Fallback: let Unity pick its default renderer (D3D11 via wined3d) instead of -force-glcore
+          echo "::warning::probe failed with config launch args; retrying without -force-glcore"
+          mv "$OUT/report.json" "$OUT/report_glcore.json" || true
+          python scripts/runtime_probe.py --config "$CONFIG" --game-exe "$CU_GAME_EXE" --out "$OUT" \
+            --launch-args "-screen-fullscreen 0 -screen-width 1280 -screen-height 720" "${media[@]}"
 
       - name: Real game training (bounded)
         if: env.MODE == 'train'
@@ -188,6 +193,7 @@ jobs:
           name: real-${{ env.MODE }}-report-${{ github.run_id }}
           path: |
             ${{ env.OUT }}/report.json
+            ${{ env.OUT }}/report_glcore.json
             ${{ env.OUT }}/game_process.log
             ${{ env.OUT }}/train_log.txt
             ${{ env.OUT }}/train/*/summary.json
