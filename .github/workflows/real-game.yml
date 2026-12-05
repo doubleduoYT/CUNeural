@@ -39,6 +39,10 @@ on:
         description: "install BepInEx 5 + the CUNeural bridge plugin into the runner-local game copy"
         type: boolean
         default: true
+      publish_raw_diagnostics:
+        description: "print OCR text, game log lines and bridge field names/values in logs (public repo: visible to everyone)"
+        type: boolean
+        default: false
       publish_actual_media:
         description: "upload actual gameplay PNG/MP4 as artifacts (public repo: visible to signed-in users)"
         type: boolean
@@ -60,6 +64,7 @@ jobs:
       MODE: ${{ inputs.mode || (secrets.CU_GAME_URL != '' && 'probe' || 'wine-compat') }}
       CONFIG: ${{ inputs.config || 'configs/cu_template.json' }}
       PUBLISH_MEDIA: ${{ inputs.publish_actual_media && 'true' || 'false' }}
+      PUBLISH_RAW: ${{ inputs.publish_raw_diagnostics && 'true' || 'false' }}
       # push runs have no inputs: default the bridge on
       BRIDGE_MOD: ${{ (inputs.bridge_mod == false) && 'false' || 'true' }}
       BRIDGE_PORT: "47800"
@@ -160,14 +165,13 @@ jobs:
           echo "unity version: $(strings -n 8 "$data/globalgamemanagers" 2>/dev/null | grep -m1 -E '^[0-9]{4}\.[0-9]+\.[0-9]+[abfp][0-9]+' || echo unknown)"
           python -m pip install -q dnfile
           python scripts/recon_assemblies.py "$data/Managed" --out "$OUT/recon.json" > /dev/null
+          # Public log: counts only. The name listing stays in $OUT/recon.json (never uploaded).
           python - "$OUT/recon.json" <<'PY'
           import json, sys
           r = json.load(open(sys.argv[1]))
-          print("managed dlls:", len(r["managed_dlls"]), [d for d in r["managed_dlls"] if not d.startswith(("System", "Unity", "mscorlib", "Mono"))])
+          print("managed dlls:", len(r["managed_dlls"]))
           for a in r["scanned"]:
               print(f"== {a['assembly']}: {a.get('n_types')} types, {len(a.get('matches', []))} keyword matches")
-              for t in a.get("matches", [])[:400]:
-                  print(f"{t['type']} | F: {', '.join(t['fields'][:25])} | M: {', '.join(t['methods'][:25])}"[:600])
           PY
 
       - name: Install BepInEx 5 + CUNeural bridge (runner-local game copy only)
@@ -199,6 +203,7 @@ jobs:
           CUNEURAL_BRIDGE_PORT: ${{ env.BRIDGE_PORT }}
         run: |
           media=(); [ "$PUBLISH_MEDIA" = true ] && media=(--save-media "$OUT/media")
+          [ "$PUBLISH_RAW" = true ] || media+=(--redact)
           read -r -a media <<< "${media[*]} ${PROBE_BRIDGE_ARGS:-}"
           if python scripts/runtime_probe.py --config "$CONFIG" --game-exe "$CU_GAME_EXE" \
                --observe-seconds 15 --explore-menus 8 --out "$OUT" "${media[@]}"; then exit 0; fi
@@ -212,7 +217,10 @@ jobs:
         if: always() && env.MODE != 'wine-compat' && env.BRIDGE_MOD == 'true'
         run: |
           f="$CU_GAME_DIR/BepInEx/LogOutput.log"
-          if [ -f "$f" ]; then grep -v -i 'fixme' "$f" | tail -n 60; else echo "no BepInEx log (doorstop did not load?)"; fi
+          [ -f "$f" ] || { echo "no BepInEx log (doorstop did not load?)"; exit 0; }
+          echo "lines: $(wc -l < "$f"), unity-log lines: $(grep -c 'Unity Log' "$f" || true)"
+          if [ "$PUBLISH_RAW" = true ]; then tail -n 80 "$f"
+          else grep -E '^\[[A-Za-z]+ *: *(BepInEx|Preloader|CUNeural Bridge|HarmonyX)\]' "$f" | tail -n 40; fi
 
       - name: Real game training (bounded)
         if: env.MODE == 'train'

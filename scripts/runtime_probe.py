@@ -32,7 +32,8 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from cuneural.envs.real_game import GameConfig, RealGameEnv  # noqa: E402
-from cuneural.runtime.bridge import BridgeClient, BridgeError  # noqa: E402
+from cuneural.runtime.bridge import (BridgeClient, BridgeError, changed_field_counts,  # noqa: E402
+                                     summarize_objects)
 from cuneural.runtime.ocr import ocr_words  # noqa: E402
 from cuneural.runtime.wine import diagnostics  # noqa: E402
 
@@ -76,19 +77,24 @@ def tail(path: Path, n: int, skip: tuple = ()) -> list[str]:
     return [ln[:300] for ln in lines[-n:]]
 
 
-def failure_diagnostics(env, out: Path) -> dict:
+_ERR = ("error", "fail", "exception", "crash", "abort", "fatal", "cannot", "unable")
+
+
+def failure_diagnostics(env, out: Path, redact: bool = False) -> dict:
+    """With redact, keep only error-looking log lines (no game text or OCR)."""
     d: dict = {}
+    keep = (lambda ls: [ln for ln in ls if any(k in ln.lower() for k in _ERR)]) if redact else (lambda ls: ls)
     lf = getattr(env, "launch_failure", None) if env else None
     if lf:
         d["exit_code"] = lf["exit_code"]
-        d["windows"] = [{"name": w.name, "size": [w.width, w.height], "text": ocr(img)
+        d["windows"] = [{"name": w.name, "size": [w.width, w.height], "text": "(redacted)" if redact else ocr(img)
                          if w.width * w.height < 800 * 600 else "(large window, not OCRed)"}
                         for w, img in lf["windows"]]
-    d["game_process_log_tail"] = tail(out / "game_process.log", 60, skip=("fixme:",))
+    d["game_process_log_tail"] = keep(tail(out / "game_process.log", 60, skip=("fixme:",)))
     prefix = getattr(getattr(env, "_prefix", None), "path", None) if env else None
     if prefix:
         logs = sorted(Path(prefix, "drive_c", "users").glob("*/AppData/LocalLow/*/*/Player*.log"))
-        d["unity_player_logs"] = {str(p.relative_to(prefix)): tail(p, 80) for p in logs}
+        d["unity_player_logs"] = {str(p.relative_to(prefix)): keep(tail(p, 80)) for p in logs}
     return d
 
 
@@ -114,6 +120,9 @@ def main():
     ap.add_argument("--out", default="runs/probe")
     ap.add_argument("--bridge-port", type=int, default=0,
                     help="query the CUNeural BepInEx bridge on this port (0 = no bridge)")
+    ap.add_argument("--redact", action="store_true",
+                    help="public-safe output: no OCR text, game log lines or bridge field names/values in "
+                         "stdout/report.json; raw details go to <out>/private/ (never upload that)")
     ap.add_argument("--wine-dll-overrides", default=None, help="extra WINEDLLOVERRIDES, e.g. winhttp=n,b")
     ap.add_argument("--hang-dump-seconds", type=float, default=600.0,
                     help="dump all thread stacks to stderr if still running after this long")
@@ -132,7 +141,15 @@ def main():
         cfg.launch = cfg.launch[:1] + shlex.split(args.launch_args)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
+    private = out / "private"
+    private.mkdir(exist_ok=True)
     cfg.log_dir = str(out)
+    raw: dict = {}
+
+    def words(f):
+        w = ocr_words(f)
+        raw.setdefault("ocr", []).append(w)
+        return {"n_words": len(w)} if args.redact else w
     media = Path(args.save_media) if args.save_media else None
     if media:
         media.mkdir(parents=True, exist_ok=True)
@@ -147,6 +164,7 @@ def main():
         print(f"[{rep['steps'][name]['t']:7.2f}s] {name}: {kw}", flush=True)
 
     env = None
+    bridge_state0 = None
     bridge = BridgeClient(port=args.bridge_port) if args.bridge_port else None
 
     def bridge_frame():
@@ -179,9 +197,13 @@ def main():
                 second = bridge.call("ping")
                 types = bridge.call("types").get("types", [])
                 state = bridge.call("state")
-                mark("bridge", first_ping=first, second_ping=second,
-                     frames_advanced_in_2s=second["frame"] - first["frame"],
-                     scene_types=sorted(types)[:300], state=state.get("objects"))
+                raw["bridge_initial"] = {"types": types, "state": state.get("objects")}
+                bridge_state0 = state.get("objects")
+                pick = ("frame", "time", "timeScale", "focused", "runInBackground", "scene", "watched_types_found")
+                mark("bridge", first_ping={k: first.get(k) for k in pick}, second_ping={k: second.get(k) for k in pick},
+                     frames_advanced_in_2s=second["frame"] - first["frame"], n_scene_types=len(types),
+                     **({"objects": summarize_objects(bridge_state0)} if args.redact
+                        else {"scene_types": sorted(types)[:300], "state": bridge_state0}))
             except BridgeError as e:
                 mark("bridge", error=str(e))
 
@@ -192,7 +214,7 @@ def main():
                 f = env.x.capture(env.win)
                 timeline.append({"t": round(time.time() - t_obs, 1), **frame_stats(f),
                                  "changed_px_vs_prev": changed(prev, f) if prev is not None else None,
-                                 "words": ocr_words(f), "bridge": bridge_frame()})
+                                 "words": words(f), "bridge": bridge_frame()})
                 prev = f
                 time.sleep(args.observe_every)
             mark("observe", timeline=timeline)
@@ -205,28 +227,33 @@ def main():
             for i in range(args.explore_menus):
                 env._check_alive()
                 f = env.x.capture(env.win)
-                words = ocr_words(f)
-                hit = find_text(f, args.menu_words, words)
+                words_raw = ocr_words(f)
+                raw.setdefault("ocr", []).append(words_raw)
+                hit = find_text(f, args.menu_words, words_raw)
                 if hit:
                     x, y, w, h = hit["box"]
-                    target, why = (x + w // 2, y + h // 2), f"text:{hit['text']}"
+                    target, why = (x + w // 2, y + h // 2), "text" if args.redact else f"text:{hit['text']}"
                 else:
                     target, why = (env.win.width // 2, env.win.height // 2), "centre"
                 env.input.click(env.win, *target)
                 time.sleep(args.explore_wait)
                 g = env.x.capture(env.win)
-                explore.append({"i": i, "words_before": " ".join(w["text"] for w in words)[:400],
+                explore.append({"i": i, "words_before": len(words_raw) if args.redact
+                                else " ".join(w["text"] for w in words_raw)[:400],
                                 "clicked": list(target), "why": why, **frame_stats(g),
                                 "changed_px_after_click": changed(f, g), "bridge": bridge_frame()})
                 prev = g
-            mark("explore_menus", steps=explore, final_words=" ".join(w["text"] for w in ocr_words(prev))[:600])
+            fw = ocr_words(prev)
+            raw.setdefault("ocr", []).append(fw)
+            mark("explore_menus", steps=explore,
+                 final_words=len(fw) if args.redact else " ".join(w["text"] for w in fw)[:600])
 
         f0 = env.x.capture(env.win)
         time.sleep(1.0)
         f1 = env.x.capture(env.win)
         idle_changed = changed(f0, f1)
         mark("frames", first=frame_stats(f0), second=frame_stats(f1), changed_px_idle_1s=idle_changed,
-             first_frame_words=ocr_words(f0))
+             first_frame_words=words(f0))
         if media:
             save_png(f0, media / "frame_0.png")
             save_png(f1, media / "frame_1.png")
@@ -255,7 +282,10 @@ def main():
 
         if bridge is not None:
             try:
-                mark("bridge_after_input", state=bridge.call("state"))
+                st = bridge.call("state").get("objects")
+                raw["bridge_after_input"] = st
+                mark("bridge_after_input", changed_since_first_state=changed_field_counts(bridge_state0, st),
+                     **({} if args.redact else {"state": st}))
             except BridgeError as e:
                 mark("bridge_after_input", error=str(e))
             bridge.close()
@@ -270,7 +300,7 @@ def main():
         rep["traceback"] = traceback.format_exc()[-2000:]
         print(rep["traceback"], file=sys.stderr)
         try:
-            rep["failure_diagnostics"] = failure_diagnostics(env, out)
+            rep["failure_diagnostics"] = failure_diagnostics(env, out, redact=args.redact)
             print("FAILURE DIAGNOSTICS:\n" + json.dumps(rep["failure_diagnostics"], indent=1), flush=True)
         except Exception as e2:
             rep["failure_diagnostics_error"] = repr(e2)
@@ -281,6 +311,7 @@ def main():
             mark("cleanup", held_before_close=held, process_stopped=env.proc is None)
         rep["total_seconds"] = round(time.time() - t_start, 2)
         (out / "report.json").write_text(json.dumps(rep, indent=2, default=str))
+        (private / "raw.json").write_text(json.dumps(raw, default=str))
         print(f"REPORT={out / 'report.json'}")
     return 0 if rep["ok"] else 1
 

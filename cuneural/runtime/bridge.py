@@ -83,3 +83,27 @@ class BridgeClient:
 
     def __exit__(self, *exc):
         self.close()
+
+
+# -- public-safe summaries ----------------------------------------------------
+# Raw bridge output (field names and values of a proprietary game) must not go
+# to public logs or artifacts. These reduce it to counts that still answer
+# "is the loop alive / are the objects there / does state change".
+
+def summarize_objects(objects: Optional[dict]) -> dict:
+    out = {}
+    for tname, insts in (objects or {}).items():
+        insts = insts or []
+        fields = {k for i in insts for k in i if not k.startswith("__")}
+        out[tname] = {"instances": len(insts), "fields": len(fields)}
+    return out
+
+
+def changed_field_counts(a: Optional[dict], b: Optional[dict]) -> dict:
+    """Per watched type: how many (instance, field) values differ between two snapshots."""
+    out = {}
+    for tname in sorted(set(a or {}) | set(b or {})):
+        ia, ib = (a or {}).get(tname) or [], (b or {}).get(tname) or []
+        n = sum(1 for x, y in zip(ia, ib) for k in x if not k.startswith("__") and x.get(k) != y.get(k))
+        out[tname] = {"changed_values": n, "instances_before": len(ia), "instances_after": len(ib)}
+    return out

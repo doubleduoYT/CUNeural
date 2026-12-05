@@ -71,3 +71,14 @@ def test_unreachable_fails_closed():
     s.close()
     with pytest.raises(BridgeError):
         BridgeClient(port=port, timeout=0.5).wait(timeout=1.0, poll=0.2)
+
+
+def test_public_summaries_hide_names_and_values():
+    from cuneural.runtime.bridge import changed_field_counts, summarize_objects
+    a = {"T": [{"secret_field": 1.0, "other": "x", "__name": "obj"}], "U": []}
+    b = {"T": [{"secret_field": 2.0, "other": "x", "__name": "obj"}], "U": []}
+    s = summarize_objects(a)
+    assert s == {"T": {"instances": 1, "fields": 2}, "U": {"instances": 0, "fields": 0}}
+    c = changed_field_counts(a, b)
+    assert c["T"] == {"changed_values": 1, "instances_before": 1, "instances_after": 1}
+    assert "secret_field" not in repr(s) + repr(c)
