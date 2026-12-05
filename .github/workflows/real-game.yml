@@ -103,8 +103,16 @@ jobs:
           dl="$RUNNER_TEMP/game_download"; dest="$RUNNER_TEMP/game"; mkdir -p "$dl" "$dest"
           case "$CU_GAME_URL" in
             *drive.google.com*|*docs.google.com*)
-              python -m pip install -q gdown
-              python -c "import gdown,os;gdown.download(os.environ['CU_GAME_URL'],os.environ['RUNNER_TEMP']+'/game_download/game.archive',quiet=True,fuzzy=True)" ;;
+              python -m pip install -q "gdown>=5"
+              # extract the file id ourselves (gdown 6 dropped fuzzy=); never print it
+              python -c "
+          import gdown, os, re, sys
+          u = os.environ['CU_GAME_URL']
+          m = re.search(r'/d/([A-Za-z0-9_-]{10,})', u) or re.search(r'[?&]id=([A-Za-z0-9_-]{10,})', u)
+          if not m: sys.exit('could not find a Google Drive file id in CU_GAME_URL')
+          out = gdown.download(id=m.group(1), output=os.environ['RUNNER_TEMP'] + '/game_download/game.archive', quiet=True, retries=2)
+          sys.exit(0 if out else 'download failed: is the file shared as Anyone with the link?')
+          " ;;
             *) curl -fsSL --retry 3 -o "$dl/game.archive" "$CU_GAME_URL" ;;
           esac
           sum=$(sha256sum "$dl/game.archive" | cut -d' ' -f1)
