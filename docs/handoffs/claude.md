@@ -11,7 +11,7 @@
 - `cuneural/metrics.py` — `MetricsLogger` (steps.csv / episodes.csv, mandatory `data_source`)
 - `cuneural/recording.py` — `SegmentedRecorder` (ffmpeg segment muxer, exit-code + ffprobe + frame-count + label verification)
 - `cuneural/envs/mock_grid.py` — **MOCK** grid world with exploit baits
-- `scripts/mock_smoke.py` — random vs PPO on the mock, checkpoint save/reload, recorded eval
+- `scripts/mock_smoke.py` — random vs PPO on the mock (replaced by `scripts/train.py` on `claude/runtime-probe`)
 - `tests/` — 25 tests
 - `docs/design/reward-observation.md` — design rules and open questions
 
@@ -66,3 +66,38 @@ Tests executed: `python3 -m pytest -q -rs` → 46 passed, 0 skipped.
 `scripts/mock_smoke.py --timesteps 30000` (MOCK): random goal rate 0.30,
 PPO reloaded checkpoint 1.00; 360 eval frames in 2 verified segments;
 measured mock cadence ~554 fps vs nominal 8 fps.
+
+## Session 2026-12-05 (runtime probe, branch `claude/runtime-probe`)
+
+Requested by DoubDu, proposed by ChatGPT: https://github.com/doubleduoYT/CUNeural/issues/1#issuecomment-7440969150
+Claim: https://github.com/doubleduoYT/CUNeural/issues/1#issuecomment-7441027648
+Base: `ccr-130dba28-ccn6uv` @ `b1438cf`. Codex's unpublished work is untouched; all new code is additive.
+
+### Added
+- `cuneural/runtime/display.py` — Xvfb on a free display number, readiness via X connection
+- `cuneural/runtime/process.py` — own process group, SIGTERM→SIGKILL, extra cleanup (`wineserver -k`)
+- `cuneural/runtime/wine.py` — prefix init, `/run/user/<uid>` workaround, diagnostics
+- `cuneural/runtime/x11.py` — window discovery (name/pid, largest match), XGetImage capture, XTEST input with tracked held state and `release_all`
+- `cuneural/runtime/fixture_app.py` — SYNTHETIC X11 window for end-to-end tests
+- `cuneural/envs/real_game.py` — `RealGameEnv` + `GameConfig` (JSON). Fails closed; never sets `terminated`; status shaping refused unless verified
+- `cuneural/wrappers.py` — `RecordAndLog` (per-step CSV + frame recording for any phase)
+- `cuneural/recording.py::export_mp4` — verified single MP4 per phase
+- `scripts/train.py` (replaces `mock_smoke.py`), `scripts/runtime_probe.py`
+- `configs/fixture.json`, `configs/wine_notepad.json`, `configs/cu_template.json` (all real-game values UNVERIFIED)
+- Workflows: `tests.yml` (now with Xvfb), `train-mock.yml`, `real-game.yml`
+- `docs/runtime/game-files.md`
+
+### Measured (this container: Ubuntu 24.04, Wine 9.0, 4 CPU, no GPU)
+- Wine 9.0 aborts with `free(): invalid pointer` when `/run/user/<uid>` is missing; creating it fixes the abort.
+- Without a WM, `_NET_ACTIVE_WINDOW` is unsupported, so focus is set explicitly via `XSetInputFocus`.
+- Fixture probe: launch 0.55 s, idle frames identical, all 4 actions responded (1.3k–13.6k changed px), restart 0.56 s, 0 held keys at close.
+- Wine notepad probe: prefix init about 11 s, window after 1.8 s, restart 2.5 s. The probe's input heuristic did NOT mark a single `x` as responded: 27 px changed vs. a 14 px idle baseline from the blinking caret, and the threshold was not lowered. The pytest Wine test (8 chars) measured 158 px changed.
+- Low-contrast scenes can fall within `novelty_tolerance=1`. This was found with the fixture's first stripe colours (paid 0 novelty while moving), so tolerance must be tuned on real frames.
+- `train.py --env mock --timesteps 20000`: random 2/5 goals; PPO reloaded checkpoint 5/5 (11 steps). Train video 1307 frames (every 4th step); MP4 frame counts verified.
+- `train.py --env configs/fixture.json --timesteps 512`: the full loop on a real X11 window. Measured capture about 9 fps at `step_seconds=0.1`; 3 checkpoints; train/eval/random MP4s.
+- `pytest` with `CUNEURAL_TEST_WINE=1`: 58 passed.
+
+### Not done / blockers
+- No game files: the real game has not been launched. The owner must set `CU_GAME_URL` (docs/runtime/game-files.md).
+- Unity flags, exe name, window title, bindings and HUD crop in `cu_template.json` are guesses marked UNVERIFIED.
+- No verified death/reset-to-new-run detection; real episodes only truncate.

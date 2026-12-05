@@ -1,0 +1,32 @@
+{
+  "_comment": "TEMPLATE for the real game. EVERY value marked UNVERIFIED must be checked on real captures before training; set bindings_verified=true only after that. Game files are never committed: CU_GAME_DIR points to a private, runner-local extraction.",
+  "_unverified": ["exe name", "Unity command-line flags (assumes a Unity Windows build)", "window title", "all key bindings", "play_area (HUD exclusion)", "reset_keys"],
+  "name": "casualties-unknown",
+  "data_source": "actual",
+  "use_wine": true,
+  "launch": ["{game_dir}/CasualtiesUnknown.exe", "-screen-fullscreen", "0", "-screen-width", "1280", "-screen-height", "720", "-force-glcore"],
+  "window_name_regex": "(?i)casualties",
+  "window_exclude_regex": "(?i)crash|error",
+  "match_pid": false,
+  "screen": [1280, 720],
+  "startup_timeout": 240,
+  "ready_delay": 10.0,
+  "reset_keys": [],
+  "actions": {
+    "noop": [],
+    "left": ["a"],
+    "right": ["d"],
+    "jump": ["space"],
+    "left_jump": ["a", "space"],
+    "right_jump": ["d", "space"]
+  },
+  "bindings_verified": false,
+  "step_seconds": 0.2,
+  "obs_size": [84, 84],
+  "play_area": null,
+  "signature_grid": [12, 16],
+  "signature_levels": 16,
+  "reward": {"novelty_reward": 0.02, "novelty_cap_per_episode": 5.0, "novelty_tolerance": 1,
+             "gamma": 0.99, "stagnation_steps": 150},
+  "max_steps": 1500
+}

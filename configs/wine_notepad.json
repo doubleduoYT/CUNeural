@@ -1,0 +1,18 @@
+{
+  "_comment": "Wine compatibility probe using Wine's own notepad.exe (no game). data_source mock.",
+  "name": "wine-notepad",
+  "data_source": "mock",
+  "use_wine": true,
+  "launch": ["notepad"],
+  "window_name_regex": "(?i)notepad",
+  "match_pid": false,
+  "screen": [1024, 768],
+  "startup_timeout": 180,
+  "ready_delay": 1.0,
+  "actions": {"noop": [], "type_x": ["x"], "enter": ["Return"]},
+  "bindings_verified": true,
+  "step_seconds": 0.1,
+  "obs_size": [84, 84],
+  "reward": {"gamma": 0.99, "stagnation_steps": 100},
+  "max_steps": 50
+}

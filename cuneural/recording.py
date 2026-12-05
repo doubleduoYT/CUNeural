@@ -227,3 +227,42 @@ class SegmentedRecorder:
                     self.close()
                 except RecordingError:
                     pass
+
+
+def export_mp4(segments: list[SegmentInfo], out_path: str | Path, scale: int = 1,
+               timeout: float = 600.0) -> SegmentInfo:
+    """Concatenate verified segments into one phone-friendly MP4 (faststart).
+
+    Frames are re-encoded at a constant rate equal to the segments' rate, and
+    the output frame count is verified against the inputs.
+    """
+    if not segments:
+        raise RecordingError("no segments to export")
+    out_path = Path(out_path)
+    if out_path.exists():
+        raise RecordingError(f"{out_path} already exists")
+    src = segments[0].data_source
+    if any(s.data_source != src for s in segments):
+        raise RecordingError("refusing to mix actual and mock segments")
+    fps = segments[0].frames / segments[0].duration_s if segments[0].duration_s else 10.0
+    list_file = out_path.with_suffix(".concat.txt")
+    list_file.write_text("".join(f"file '{Path(s.path).resolve()}'\n" for s in segments))
+    vf = f"scale=iw*{scale}:ih*{scale}:flags=neighbor" if scale > 1 else "null"
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-n", "-f", "concat", "-safe", "0",
+           "-i", str(list_file), "-vf", vf, "-fps_mode", "passthrough", "-c:v", "libx264",
+           "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+           "-metadata", f"comment=CUNeural data_source={src}", str(out_path)]
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    finally:
+        list_file.unlink(missing_ok=True)
+    if res.returncode != 0:
+        raise RecordingError(f"mp4 export failed: {res.stderr.strip()[-400:]}")
+    info = probe(out_path)
+    s = info["streams"][0]
+    frames = int(s.get("nb_read_frames") or 0)
+    expected = sum(x.frames for x in segments)
+    if frames != expected:
+        raise RecordingError(f"mp4 export frame mismatch: {frames} != {expected}")
+    return SegmentInfo(out_path, float(info["format"].get("duration") or 0), frames,
+                       s.get("codec_name", ""), int(s["width"]), int(s["height"]), src)

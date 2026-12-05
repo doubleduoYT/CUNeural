@@ -1,0 +1,27 @@
+{
+  "_comment": "SYNTHETIC fixture (cuneural.runtime.fixture_app). Not the game. data_source is mock.",
+  "name": "synthetic-fixture",
+  "data_source": "mock",
+  "launch": ["python3", "-m", "cuneural.runtime.fixture_app", "--size", "320x240"],
+  "window_name_regex": "^CUNeural Synthetic Fixture$",
+  "match_pid": true,
+  "screen": [640, 480],
+  "startup_timeout": 20,
+  "ready_delay": 0.3,
+  "actions": {
+    "noop": [],
+    "left": ["a"],
+    "right": ["d"],
+    "jump": ["space"],
+    "right_jump": ["d", "space"]
+  },
+  "bindings_verified": true,
+  "step_seconds": 0.1,
+  "obs_size": [84, 84],
+  "play_area": [0, 10, 320, 190],
+  "signature_grid": [8, 16],
+  "signature_levels": 16,
+  "reward": {"novelty_reward": 0.05, "novelty_cap_per_episode": 5.0, "novelty_tolerance": 1,
+             "gamma": 0.99, "stagnation_steps": 60},
+  "max_steps": 300
+}

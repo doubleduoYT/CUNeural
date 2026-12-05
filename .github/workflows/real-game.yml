@@ -1,0 +1,184 @@
+# Manually triggered real-runtime workflow (RUNTIME-001 #2, PPO-001 #3, CLOUD-001 #4).
+#
+# mode=wine-compat : Wine + Xvfb + capture + input probe with Wine's notepad. No game, no secrets.
+# mode=probe       : launch the real game from a private download and run the acceptance probe.
+# mode=train       : probe-equivalent launch, then bounded PPO training on the real game.
+#
+# The game is downloaded at run time from the CU_GAME_URL repository secret
+# into $RUNNER_TEMP (outside the checkout), verified against CU_GAME_SHA256 if
+# set, and never committed or uploaded. Actual gameplay frames/videos are only
+# uploaded when publish_actual_media=true: artifacts of a PUBLIC repository can
+# be downloaded by any signed-in GitHub user, so that is an owner decision.
+name: real-game
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [wine-compat, probe, train]
+        default: wine-compat
+      config:
+        description: "GameConfig JSON for probe/train"
+        default: configs/cu_template.json
+      game_exe:
+        description: "exe path inside the archive (empty = auto-detect single game .exe)"
+        default: ""
+      timesteps:
+        description: "train mode: PPO timesteps (capped at 20000)"
+        default: "2048"
+      max_minutes:
+        description: "train mode: training wall-clock minutes (capped at 60)"
+        default: "30"
+      publish_actual_media:
+        description: "upload actual gameplay PNG/MP4 as artifacts (public repo: visible to signed-in users)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-game
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      PYTHONPATH: ${{ github.workspace }}
+      OUT: ${{ github.workspace }}/runs/real
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install system packages (Wine, Xvfb, Mesa software GL, ffmpeg)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends wine64 xvfb mesa-utils libgl1-mesa-dri \
+            ffmpeg unzip p7zip-full
+          # Wine 9.0 aborts with "free(): invalid pointer" if /run/user/<uid> is missing (measured)
+          sudo install -d -m 700 -o "$(id -u)" "/run/user/$(id -u)"
+          ls /usr/lib/wine/ ; (wine --version || /usr/lib/wine/wine64 --version)
+      - name: Install Python deps
+        run: |
+          python -m pip install -q -r requirements.txt
+          if [ "${{ inputs.mode }}" = train ]; then
+            python -m pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          fi
+
+      - name: Wine compatibility probe (notepad, no game)
+        if: inputs.mode == 'wine-compat'
+        run: |
+          python scripts/runtime_probe.py --config configs/wine_notepad.json --out "$OUT" --save-media "$OUT/media"
+          CUNEURAL_TEST_WINE=1 CUNEURAL_REQUIRE_XVFB=1 python -m pytest -q -rs -s tests/test_runtime.py
+
+      - name: Fetch private game (secret URL)
+        if: inputs.mode != 'wine-compat'
+        env:
+          CU_GAME_URL: ${{ secrets.CU_GAME_URL }}
+          CU_GAME_SHA256: ${{ secrets.CU_GAME_SHA256 }}
+          GAME_EXE: ${{ inputs.game_exe }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CU_GAME_URL:-}" ]; then
+            echo "::error::Repository secret CU_GAME_URL is not set. See docs/runtime/game-files.md"; exit 1
+          fi
+          dl="$RUNNER_TEMP/game_download"; dest="$RUNNER_TEMP/game"; mkdir -p "$dl" "$dest"
+          case "$CU_GAME_URL" in
+            *drive.google.com*|*docs.google.com*)
+              python -m pip install -q gdown
+              python -c "import gdown,os;gdown.download(os.environ['CU_GAME_URL'],os.environ['RUNNER_TEMP']+'/game_download/game.archive',quiet=True,fuzzy=True)" ;;
+            *) curl -fsSL --retry 3 -o "$dl/game.archive" "$CU_GAME_URL" ;;
+          esac
+          sum=$(sha256sum "$dl/game.archive" | cut -d' ' -f1)
+          echo "archive sha256: $sum ($(stat -c %s "$dl/game.archive") bytes)"
+          if [ -n "${CU_GAME_SHA256:-}" ] && [ "$sum" != "$CU_GAME_SHA256" ]; then
+            echo "::error::sha256 mismatch"; exit 1
+          fi
+          [ -z "${CU_GAME_SHA256:-}" ] && echo "::warning::CU_GAME_SHA256 not set; integrity not verified"
+          kind=$(file -b "$dl/game.archive")
+          case "$kind" in
+            Zip*) unzip -q "$dl/game.archive" -d "$dest" ;;
+            7-zip*) 7z x -y -o"$dest" "$dl/game.archive" >/dev/null ;;
+            *gzip*|*XZ*|*tar*) tar -xf "$dl/game.archive" -C "$dest" ;;
+            *) echo "::error::unsupported archive type: $kind"; exit 1 ;;
+          esac
+          rm -f "$dl/game.archive"
+          if [ -n "$GAME_EXE" ]; then exe="$dest/$GAME_EXE"; else
+            mapfile -t exes < <(find "$dest" -iname '*.exe' ! -iname 'UnityCrashHandler*' ! -iname '*unins*' -printf '%d %p\n' | sort -n | cut -d' ' -f2-)
+            echo "candidate exes: ${#exes[@]}"; printf '  %s\n' "${exes[@]#$dest/}"
+            exe="${exes[0]}"
+          fi
+          [ -f "$exe" ] || { echo "::error::game exe not found"; exit 1; }
+          echo "CU_GAME_DIR=$(dirname "$exe")" >> "$GITHUB_ENV"
+          echo "CU_GAME_EXE=$(basename "$exe")" >> "$GITHUB_ENV"
+          case "$(dirname "$exe")" in "$GITHUB_WORKSPACE"*) echo "::error::game inside workspace"; exit 1;; esac
+          echo "game dir listing (top level):"; ls "$(dirname "$exe")" | head -20
+
+      - name: Real game probe
+        if: inputs.mode != 'wine-compat'
+        env:
+          PUBLISH: ${{ inputs.publish_actual_media }}
+        run: |
+          media=(); [ "$PUBLISH" = true ] && media=(--save-media "$OUT/media")
+          python scripts/runtime_probe.py --config "${{ inputs.config }}" --game-exe "$CU_GAME_EXE" \
+            --out "$OUT" "${media[@]}"
+
+      - name: Real game training (bounded)
+        if: inputs.mode == 'train'
+        env:
+          IN_STEPS: ${{ inputs.timesteps }}
+          IN_MIN: ${{ inputs.max_minutes }}
+        run: |
+          set -euo pipefail
+          steps=$(python -c "import os;print(max(64,min(20000,int(os.environ['IN_STEPS']))))")
+          mins=$(python -c "import os;print(max(1.0,min(60.0,float(os.environ['IN_MIN']))))")
+          cfg="$OUT/run_config.json"
+          python - "${{ inputs.config }}" "$cfg" <<'PY'
+          import json, os, sys
+          c = json.load(open(sys.argv[1]))
+          c["launch"][0] = "{game_dir}/" + os.environ["CU_GAME_EXE"]
+          json.dump(c, open(sys.argv[2], "w"), indent=1)
+          PY
+          python scripts/train.py --env "$cfg" --timesteps "$steps" --max-train-minutes "$mins" \
+            --n-steps 128 --frame-stack 4 --checkpoint-every 512 --baseline-episodes 1 --eval-episodes 1 \
+            --video-fps 5 --out "$OUT/train" | tee "$OUT/train_log.txt"
+          echo "RUN_DIR=$(grep '^OUTPUT_DIR=' "$OUT/train_log.txt" | cut -d= -f2)" >> "$GITHUB_ENV"
+          if [ "${{ inputs.publish_actual_media }}" != true ]; then
+            rm -rf "$(grep '^OUTPUT_DIR=' "$OUT/train_log.txt" | cut -d= -f2)"/{media,video}
+          fi
+
+      - name: Job summary
+        if: always()
+        run: |
+          {
+            echo "## real-game (${{ inputs.mode }})"
+            [ -f "$OUT/report.json" ] && { echo '```json'; head -c 6000 "$OUT/report.json"; echo; echo '```'; }
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload report, metrics, model (no game files)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: real-${{ inputs.mode }}-report-${{ github.run_id }}
+          path: |
+            ${{ env.OUT }}/report.json
+            ${{ env.OUT }}/game_process.log
+            ${{ env.OUT }}/train_log.txt
+            ${{ env.OUT }}/train/*/summary.json
+            ${{ env.OUT }}/train/*/*/*.csv
+            ${{ env.OUT }}/train/*/checkpoints/
+          retention-days: 14
+          if-no-files-found: warn
+      - name: Upload media (owner opted in, or wine-compat notepad frames)
+        if: always() && (inputs.publish_actual_media || inputs.mode == 'wine-compat')
+        uses: actions/upload-artifact@v4
+        with:
+          name: real-${{ inputs.mode }}-media-${{ github.run_id }}
+          path: |
+            ${{ env.OUT }}/media/
+            ${{ env.OUT }}/train/*/media/
+          retention-days: 7
+          if-no-files-found: warn

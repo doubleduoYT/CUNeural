@@ -1,5 +1,8 @@
 numpy>=1.26
 gymnasium>=1.0
-stable-baselines3>=2.3
+pillow>=10
+python-xlib>=0.33
 pytest>=8
-# ffmpeg/ffprobe binaries are required for cuneural.recording (system package)
+# training (install torch from the CPU index on CI to keep it small):
+stable-baselines3>=2.3
+# system packages: ffmpeg (recording), xvfb (virtual display), wine64 (Windows games)
