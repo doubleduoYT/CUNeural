@@ -65,6 +65,35 @@ def ocr(img: np.ndarray) -> str:
     return " ".join(r.stdout.split())[:1500]
 
 
+def ocr_words(img: np.ndarray, min_conf: float = 60.0) -> list[dict]:
+    """Words with confidence and window-relative boxes (text only, no pixels)."""
+    import shutil
+    import subprocess
+    import tempfile
+    if img is None or not shutil.which("tesseract"):
+        return []
+    from PIL import Image
+    with tempfile.NamedTemporaryFile(suffix=".png") as f:
+        Image.fromarray(img).convert("L").save(f.name)
+        try:
+            r = subprocess.run(["tesseract", f.name, "-", "--psm", "11", "tsv"], capture_output=True,
+                               text=True, timeout=120)
+        except subprocess.TimeoutExpired:
+            return []
+    words = []
+    for ln in r.stdout.splitlines()[1:]:
+        c = ln.split("\t")
+        if len(c) == 12 and c[11].strip():
+            try:
+                conf = float(c[10])
+            except ValueError:
+                continue
+            if conf >= min_conf:
+                words.append({"text": c[11].strip(), "conf": round(conf),
+                              "box": [int(c[6]), int(c[7]), int(c[8]), int(c[9])]})
+    return words
+
+
 def tail(path: Path, n: int, skip: tuple = ()) -> list[str]:
     try:
         lines = path.read_text(errors="replace").splitlines()
@@ -101,6 +130,9 @@ def main():
     ap.add_argument("--game-exe", default=None, help="override launch[0], relative to CU_GAME_DIR or absolute")
     ap.add_argument("--launch-args", default=None,
                     help="replace launch[1:] (e.g. to try another renderer flag)")
+    ap.add_argument("--observe-seconds", type=float, default=0.0,
+                    help="after launch, record frame stats + OCR text every --observe-every s")
+    ap.add_argument("--observe-every", type=float, default=5.0)
     ap.add_argument("--hold", type=float, default=0.6, help="seconds to hold each action")
     ap.add_argument("--save-media", default=None, help="directory for PNG frames (private use only)")
     ap.add_argument("--out", default="runs/probe")
@@ -144,11 +176,24 @@ def main():
         mark("launch", seconds=round(info["launch_seconds"], 2), window=info["window"],
              process_alive=env.proc.alive())
 
+        if args.observe_seconds > 0:
+            timeline, prev, t_obs = [], None, time.time()
+            while time.time() - t_obs < args.observe_seconds:
+                env._check_alive()
+                f = env.x.capture(env.win)
+                timeline.append({"t": round(time.time() - t_obs, 1), **frame_stats(f),
+                                 "changed_px_vs_prev": changed(prev, f) if prev is not None else None,
+                                 "words": ocr_words(f)})
+                prev = f
+                time.sleep(args.observe_every)
+            mark("observe", timeline=timeline)
+
         f0 = env.x.capture(env.win)
         time.sleep(1.0)
         f1 = env.x.capture(env.win)
         idle_changed = changed(f0, f1)
-        mark("frames", first=frame_stats(f0), second=frame_stats(f1), changed_px_idle_1s=idle_changed)
+        mark("frames", first=frame_stats(f0), second=frame_stats(f1), changed_px_idle_1s=idle_changed,
+             first_frame_words=ocr_words(f0))
         if media:
             save_png(f0, media / "frame_0.png")
             save_png(f1, media / "frame_1.png")
