@@ -10,6 +10,8 @@ Casualties: Unknown용 화면 기반 강화학습 프로젝트입니다. Gymnasi
 | --- | --- | --- |
 | `mock` | 별도 합성 환경에서 PPO 학습 및 랜덤 정책 비교 | 체크포인트, TensorBoard, HTML 대시보드, 평가 JSON |
 | `calibrate` | 원본 ZIP을 받아 Wine/Xvfb에서 실행 | 초기 및 대기 후 화면, Xvfb 진단 로그 |
+| `calibrate-windows` | Windows 호스트에서 실행 및 클릭 전후 화면 비교 | 캡처 두 장과 변경 픽셀 비율 |
+| `vision-windows` | 같은 Vision 파이프라인을 Windows에서 실행 | 체크포인트, 재생 영상, 평가 |
 | `vision` | 보정 프로필로 플레이 화면 진입 확인 후 PPO 학습 및 정책 재생 | 체크포인트, 재생 영상, 타임랩스, 인식한 이벤트 클립, 보고서 |
 
 `steps`, `train_seconds`, `record_seconds`로 실행 범위를 지정합니다. 녹화 기본값은 300초입니다. PPO는 rollout 단위로 최적화하므로 실제 수집 스텝이 요청치보다 많을 수 있습니다. 실행 시간 상한은 환경 스텝 사이에 확인합니다. 학습이 완료된 같은 모델과 프로필의 `resume_run`을 제공하면 해당 Actions 실행의 `latest.zip`을 재개합니다. 체크포인트를 불러올 때 신뢰하는 실행만 선택하세요.
@@ -18,7 +20,7 @@ Casualties: Unknown용 화면 기반 강화학습 프로젝트입니다. Gymnasi
 
 | Secret | 값 |
 | --- | --- |
-| `GAME_DRIVE_ID` | 사용자에게 제공된 원본 ZIP의 Drive 파일 ID |
+| `CU_GAME_URL` 또는 `GAME_DRIVE_ID` | 기존 Drive URL Secret을 재사용하거나 원본 ZIP의 Drive 파일 ID를 지정합니다. |
 | `DRIVE_SERVICE_ACCOUNT_JSON` | 비공개 파일을 내려받을 때만 필요합니다. 해당 서비스 계정에 파일 읽기 권한을 부여합니다. |
 | `GAME_SHA256` | 다른 빌드를 쓸 때 등록합니다. 기본 해시는 검증한 v1.0.1 ZIP의 값입니다. |
 | `GAME_EXE`, `GAME_WINDOW` | 다른 빌드에서 실행 파일 경로나 창 제목이 달라질 때 등록합니다. |

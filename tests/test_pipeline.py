@@ -63,3 +63,43 @@ def test_archive_crc_and_path_traversal(tmp_path):
     with pytest.raises(ValueError, match="Unsafe"):
         extract(archive, tmp_path / "unsafe")
     assert not (tmp_path / "outside.txt").exists()
+
+
+def test_vision_detections_and_reset_require_gameplay(tmp_path, monkeypatch):
+    import cv2
+    import mss
+
+    from cuneural.backends import Vision
+
+    rng = np.random.default_rng(2)
+    pattern = rng.integers(0, 256, (8, 9), dtype=np.uint8)
+    death = rng.integers(0, 256, (8, 9), dtype=np.uint8)
+    cv2.imwrite(str(tmp_path / "playing.png"), pattern)
+    cv2.imwrite(str(tmp_path / "death.png"), death)
+    frame = np.zeros((32, 32, 4), dtype=np.uint8)
+
+    class Display:
+        def grab(self, region):
+            return frame
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(mss, "MSS", Display)
+    settings = {
+        "region": [0, 0, 32, 32], "reset_timeout": 0.01, "reset_routes": [],
+        "templates": {
+            "playing": {"file": "playing.png", "region": [0, 0, 12, 12]},
+            "death": {"file": "death.png", "region": [20, 20, 12, 12]},
+        },
+    }
+    env = Vision(settings, 0, tmp_path)
+    frame[:8, :9, :3] = pattern[:, :, None]
+    _, info = env.reset(rng)
+    assert info["detected"] == {"playing": True, "death": False}
+    frame[20:28, 20:29, :3] = death[:, :, None]
+    _, info = env.step({"name": "idle"})
+    assert info["death"]
+    with pytest.raises(RuntimeError, match="Gameplay template never matched"):
+        env.reset(rng)
+    env.close()

@@ -12,7 +12,7 @@ import psutil
 import torch
 from sb3_contrib import RecurrentPPO
 from stable_baselines3 import PPO
-from stable_baselines3.common.callbacks import BaseCallback, CheckpointCallback
+from stable_baselines3.common.callbacks import BaseCallback, CheckpointCallback, EvalCallback
 from stable_baselines3.common.monitor import Monitor
 from stable_baselines3.common.vec_env import DummyVecEnv
 
@@ -93,19 +93,24 @@ def train(args, config, base, metadata):
     algorithm, policy = ALGORITHMS[args.model]
     settings = config["ppo"].copy()
     count = settings.pop("n_envs")
-    architecture = settings.pop("net_arch")
+    policy_settings = {"net_arch": settings.pop("net_arch")}
+    hidden_size = settings.pop("lstm_hidden_size", 64)
+    if args.model == "lstm":
+        policy_settings["lstm_hidden_size"] = hidden_size
     if config["backend"] == "vision" and count != 1:
         raise ValueError("Vision uses one dedicated display per process.")
     env = DummyVecEnv([partial(make_env, config, base) for _ in range(count)])
+    validation = None
     try:
         if args.checkpoint:
             previous = json.loads(args.checkpoint.with_suffix(".json").read_text())
             if previous != metadata:
                 raise ValueError("Checkpoint and profile differ.")
             agent = algorithm.load(args.checkpoint, env=env, device=args.device, tensorboard_log=str(args.out / "tb"))
+            env.seed((config["seed"] + agent.num_timesteps) % 2**32)
         else:
             agent = algorithm(
-                policy, env, **settings, policy_kwargs={"net_arch": architecture},
+                policy, env, **settings, policy_kwargs=policy_settings,
                 tensorboard_log=str(args.out / "tb"), device=args.device, seed=config["seed"],
             )
         write_json(args.out / "latest.json", metadata)
@@ -117,9 +122,25 @@ def train(args, config, base, metadata):
                 return result
 
         periodic = ProfileCheckpoint(max(1, args.save_every // count), str(args.out), name_prefix="checkpoint")
+        callbacks = [periodic]
+        if config["backend"] == "mock":
+            validation = DummyVecEnv([partial(make_env, config, base)])
+            validation.seed(config["seed"] + 1_000_000)
+            best = args.out / "validation"
+            best.mkdir(exist_ok=True)
+            write_json(best / "best_model.json", metadata)
+            class TrainedEval(EvalCallback):
+                def _on_step(self):
+                    return super()._on_step() if self.model._n_updates else True
+
+            callbacks.append(TrainedEval(
+                validation, eval_freq=periodic.save_freq, n_eval_episodes=10,
+                best_model_save_path=str(best), log_path=str(best), deterministic=False,
+            ))
+        callbacks.append(Telemetry(args.out / "training.jsonl", args.seconds))
         agent.learn(
             total_timesteps=args.steps, reset_num_timesteps=not bool(args.checkpoint),
-            callback=[periodic, Telemetry(args.out / "training.jsonl", args.seconds)],
+            callback=callbacks,
         )
         agent.save(args.out / "latest")
         if not agent._n_updates:
@@ -130,6 +151,8 @@ def train(args, config, base, metadata):
             "completed_optimizer_epochs": agent._n_updates, "last_train_metrics": losses,
         })
     finally:
+        if validation is not None:
+            validation.close()
         env.close()
 
 
@@ -150,6 +173,7 @@ class Replay:
         self.start = time.monotonic()
         self.count = 0
         self.last = None
+        self.last_log = -float("inf")
 
     def write(self, frame):
         target = int((time.monotonic() - self.start) * self.fps)
@@ -222,7 +246,9 @@ def run_episode(env, agent, seed, writer=None, until=None, model_label="random")
             for index, line in enumerate(lines):
                 cv2.putText(frame, line, (4, y + 20 * index), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (245, 245, 245), 1)
             writer.write(frame)
-            if len(elapsed_inference) == 1 or len(elapsed_inference) % 30 == 0 or ended:
+            now = time.monotonic()
+            if now - writer.last_log >= 5:
+                writer.last_log = now
                 print(json.dumps({"action": info["action"], "reward": reward, "detected": info.get("detected")}), flush=True)
     return {
         "record_offset": time.monotonic() - writer.start if writer else None,
@@ -271,6 +297,10 @@ def evaluate(args, config, base, metadata):
             "mean_return": float(np.mean([row["return"] for row in group])),
             "std_return": float(np.std([row["return"] for row in group])),
             "goal_rate": float(np.mean([row["goal"] for row in group])),
+            "mean_episode_seconds": float(np.mean([row["seconds"] for row in group])),
+            "mean_episode_steps": float(np.mean([row["steps"] for row in group])),
+            "mean_inference_ms": float(np.mean([row["inference_ms"] for row in group if row["inference_ms"] is not None]))
+            if any(row["inference_ms"] is not None for row in group) else None,
         }
     write_json(args.out / "evaluation.json", {**metadata, "summary": groups, "episodes": rows})
     print(json.dumps(groups), flush=True)

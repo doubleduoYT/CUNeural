@@ -50,6 +50,7 @@ class Vision:
 
         self.tick = tick
         self.settings = settings
+        self.lost_frames = 0
         self.screen = MSS()
         left, top, width, height = settings["region"]
         self.region = dict(left=left, top=top, width=width, height=height)
@@ -95,16 +96,19 @@ class Vision:
             ]
         for key in keys:
             commands += ["keydown", key]
-        if "click" in action:
-            button = {"left": "1", "middle": "2", "right": "3"}[action["click"]]
-            commands += ["click", button]
+        button = {"left": "1", "middle": "2", "right": "3"}.get(action.get("click"))
+        if button:
+            commands += ["mousedown", button]
         try:
             if commands:
                 subprocess.run(["xdotool", *commands], check=True, timeout=5)
             time.sleep(action.get("seconds", self.tick))
         finally:
-            if keys:
-                subprocess.run(["xdotool", "keyup", *keys], check=True, timeout=5)
+            release = ["keyup", *keys] if keys else []
+            if button:
+                release += ["mouseup", button]
+            if release:
+                subprocess.run(["xdotool", *release], check=True, timeout=5)
 
     def windows_input(self, action):
         import pyautogui
@@ -145,6 +149,7 @@ class Vision:
             frame = self.frame()
             state = self.detect(frame)
             if state["playing"] and not any(state.get(key) for key in ("death", "goal", "menu")):
+                self.lost_frames = 0
                 return frame, {"detected": state}
             for route in self.settings["reset_routes"]:
                 trigger = route["when"]
@@ -160,6 +165,10 @@ class Vision:
         self.input(action)
         frame = self.frame()
         state = self.detect(frame)
+        known = any(state.get(key, False) for key in ("playing", "death", "goal", "menu"))
+        self.lost_frames = 0 if known else self.lost_frames + 1
+        if self.lost_frames >= self.settings.get("max_lost_frames", 30):
+            raise RuntimeError("Gameplay capture no longer matches any calibrated state.")
         return frame, {
             "death": state["death"], "goal": state.get("goal", False),
             "detected": state, "death_cause": "unknown" if state["death"] else None,

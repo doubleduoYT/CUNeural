@@ -19,6 +19,10 @@ on:
       record_seconds:
         type: number
         default: 300
+      calibration_actions:
+        description: 'Optional Windows calibration clicks/keys as JSON'
+        type: string
+        required: false
       resume_run:
         description: Previous successful run ID in this repository
         type: string
@@ -143,12 +147,16 @@ jobs:
       TRAIN_SECONDS: ${{ inputs.train_seconds }}
       RECORD_SECONDS: ${{ inputs.record_seconds }}
       RESUME_RUN: ${{ inputs.resume_run }}
+      CALIBRATION_ACTIONS: ${{ inputs.calibration_actions }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: |
+      - if: inputs.mode == 'calibrate-windows'
+        run: python -m pip install opencv-python-headless mss pyautogui gdown google-auth
+      - if: inputs.mode == 'vision-windows'
+        run: |
           python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.7.1
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m pip install -r requirements.txt

@@ -56,6 +56,35 @@ def main():
                 time.sleep(12)
                 after = capture(out / "after-click.png", desktop)
                 changed = float(np.mean(np.max(cv2.absdiff(before, after), axis=2) > 24))
+                pyautogui.keyDown("esc")
+                time.sleep(0.3)
+                pyautogui.keyUp("esc")
+                time.sleep(8)
+                capture(out / "menu.png", desktop)
+                actions = json.loads(os.environ.get("CALIBRATION_ACTIONS") or "[]")
+                if not isinstance(actions, list) or len(actions) > 8:
+                    raise ValueError("Calibration accepts up to eight click/key actions.")
+                for index, action in enumerate(actions, start=1):
+                    delay = float(action.get("wait", 3))
+                    if not 0 <= delay <= 25:
+                        raise ValueError("Calibration wait must be between 0 and 25 seconds.")
+                    if "click" in action:
+                        x, y = action["click"]
+                        if not (0 < x < before.shape[1] and 0 < y < before.shape[0]):
+                            raise ValueError("Calibration click outside the capture region.")
+                        pyautogui.moveTo(x, y)
+                        pyautogui.mouseDown()
+                        time.sleep(0.3)
+                        pyautogui.mouseUp()
+                    elif "key" in action:
+                        key = action["key"]
+                        if key not in pyautogui.KEYBOARD_KEYS:
+                            raise ValueError("Unknown calibration key.")
+                        pyautogui.keyDown(key)
+                        time.sleep(0.3)
+                        pyautogui.keyUp(key)
+                    time.sleep(delay)
+                    capture(out / f"step-{index:02d}.png", desktop)
                 (out / "calibration.json").write_text(json.dumps({
                     "changed_pixel_fraction": changed, "display": list(before.shape[:2][::-1]),
                 }, indent=2))
