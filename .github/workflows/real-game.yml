@@ -12,6 +12,10 @@
 name: real-game
 
 on:
+  # One-off wine-compat validation on this branch (see train-mock.yml).
+  push:
+    branches: [claude/runtime-probe]
+    paths: [.github/workflows/real-game.yml]
   workflow_dispatch:
     inputs:
       mode:
@@ -47,6 +51,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
+      MODE: ${{ inputs.mode || 'wine-compat' }}
+      CONFIG: ${{ inputs.config || 'configs/cu_template.json' }}
+      PUBLISH_MEDIA: ${{ inputs.publish_actual_media && 'true' || 'false' }}
       PYTHONPATH: ${{ github.workspace }}
       OUT: ${{ github.workspace }}/runs/real
     steps:
@@ -65,18 +72,18 @@ jobs:
       - name: Install Python deps
         run: |
           python -m pip install -q -r requirements.txt
-          if [ "${{ inputs.mode }}" = train ]; then
+          if [ "$MODE" = train ]; then
             python -m pip install -q torch --index-url https://download.pytorch.org/whl/cpu
           fi
 
       - name: Wine compatibility probe (notepad, no game)
-        if: inputs.mode == 'wine-compat'
+        if: env.MODE == 'wine-compat'
         run: |
           python scripts/runtime_probe.py --config configs/wine_notepad.json --out "$OUT" --save-media "$OUT/media"
           CUNEURAL_TEST_WINE=1 CUNEURAL_REQUIRE_XVFB=1 python -m pytest -q -rs -s tests/test_runtime.py
 
       - name: Fetch private game (secret URL)
-        if: inputs.mode != 'wine-compat'
+        if: env.MODE != 'wine-compat'
         env:
           CU_GAME_URL: ${{ secrets.CU_GAME_URL }}
           CU_GAME_SHA256: ${{ secrets.CU_GAME_SHA256 }}
@@ -119,16 +126,14 @@ jobs:
           echo "game dir listing (top level):"; ls "$(dirname "$exe")" | head -20
 
       - name: Real game probe
-        if: inputs.mode != 'wine-compat'
-        env:
-          PUBLISH: ${{ inputs.publish_actual_media }}
+        if: env.MODE != 'wine-compat'
         run: |
-          media=(); [ "$PUBLISH" = true ] && media=(--save-media "$OUT/media")
-          python scripts/runtime_probe.py --config "${{ inputs.config }}" --game-exe "$CU_GAME_EXE" \
+          media=(); [ "$PUBLISH_MEDIA" = true ] && media=(--save-media "$OUT/media")
+          python scripts/runtime_probe.py --config "$CONFIG" --game-exe "$CU_GAME_EXE" \
             --out "$OUT" "${media[@]}"
 
       - name: Real game training (bounded)
-        if: inputs.mode == 'train'
+        if: env.MODE == 'train'
         env:
           IN_STEPS: ${{ inputs.timesteps }}
           IN_MIN: ${{ inputs.max_minutes }}
@@ -137,7 +142,7 @@ jobs:
           steps=$(python -c "import os;print(max(64,min(20000,int(os.environ['IN_STEPS']))))")
           mins=$(python -c "import os;print(max(1.0,min(60.0,float(os.environ['IN_MIN']))))")
           cfg="$OUT/run_config.json"
-          python - "${{ inputs.config }}" "$cfg" <<'PY'
+          python - "$CONFIG" "$cfg" <<'PY'
           import json, os, sys
           c = json.load(open(sys.argv[1]))
           c["launch"][0] = "{game_dir}/" + os.environ["CU_GAME_EXE"]
@@ -147,7 +152,7 @@ jobs:
             --n-steps 128 --frame-stack 4 --checkpoint-every 512 --baseline-episodes 1 --eval-episodes 1 \
             --video-fps 5 --out "$OUT/train" | tee "$OUT/train_log.txt"
           echo "RUN_DIR=$(grep '^OUTPUT_DIR=' "$OUT/train_log.txt" | cut -d= -f2)" >> "$GITHUB_ENV"
-          if [ "${{ inputs.publish_actual_media }}" != true ]; then
+          if [ "$PUBLISH_MEDIA" != true ]; then
             rm -rf "$(grep '^OUTPUT_DIR=' "$OUT/train_log.txt" | cut -d= -f2)"/{media,video}
           fi
 
@@ -155,14 +160,14 @@ jobs:
         if: always()
         run: |
           {
-            echo "## real-game (${{ inputs.mode }})"
+            echo "## real-game (${{ env.MODE }})"
             [ -f "$OUT/report.json" ] && { echo '```json'; head -c 6000 "$OUT/report.json"; echo; echo '```'; }
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Upload report, metrics, model (no game files)
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: real-${{ inputs.mode }}-report-${{ github.run_id }}
+          name: real-${{ env.MODE }}-report-${{ github.run_id }}
           path: |
             ${{ env.OUT }}/report.json
             ${{ env.OUT }}/game_process.log
@@ -173,10 +178,10 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
       - name: Upload media (owner opted in, or wine-compat notepad frames)
-        if: always() && (inputs.publish_actual_media || inputs.mode == 'wine-compat')
+        if: always() && (env.PUBLISH_MEDIA == 'true' || env.MODE == 'wine-compat')
         uses: actions/upload-artifact@v4
         with:
-          name: real-${{ inputs.mode }}-media-${{ github.run_id }}
+          name: real-${{ env.MODE }}-media-${{ github.run_id }}
           path: |
             ${{ env.OUT }}/media/
             ${{ env.OUT }}/train/*/media/

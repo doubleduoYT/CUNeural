@@ -3,6 +3,11 @@
 name: train-mock
 
 on:
+  # One-off validation on this branch: workflow_dispatch only works once the
+  # workflow exists on the default branch, which does not exist yet.
+  push:
+    branches: [claude/runtime-probe]
+    paths: [.github/workflows/train-mock.yml]
   workflow_dispatch:
     inputs:
       env:
@@ -28,6 +33,10 @@ jobs:
   train:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      IN_ENV: ${{ inputs.env || 'mock' }}
+      IN_STEPS: ${{ inputs.timesteps || '30000' }}
+      IN_MIN: ${{ inputs.max_minutes || '20' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -40,10 +49,6 @@ jobs:
           python -m pip install -q torch --index-url https://download.pytorch.org/whl/cpu
           python -m pip install -q -r requirements.txt
       - name: Train (bounded)
-        env:
-          IN_ENV: ${{ inputs.env }}
-          IN_STEPS: ${{ inputs.timesteps }}
-          IN_MIN: ${{ inputs.max_minutes }}
         run: |
           set -euo pipefail
           steps=$(python -c "import os;print(max(1,min(200000,int(os.environ['IN_STEPS']))))")
@@ -61,7 +66,7 @@ jobs:
         if: always() && env.RUN_DIR != ''
         run: |
           {
-            echo "## train-mock (${{ inputs.env }}) - NOT the real game"
+            echo "## train-mock (${{ env.IN_ENV }}) - NOT the real game"
             echo '```json'
             python -c "import json,sys;s=json.load(open(sys.argv[1]));print(json.dumps({k:s[k] for k in ['data_source','timesteps_trained','stopped_by_wall_clock','train_seconds','random_baseline','ppo_reloaded_checkpoint']},indent=1))" "$RUN_DIR/summary.json"
             echo '```'
@@ -70,7 +75,7 @@ jobs:
         if: always() && env.RUN_DIR != ''
         uses: actions/upload-artifact@v4
         with:
-          name: videos-mock-${{ inputs.env }}-${{ github.run_id }}
+          name: videos-mock-${{ env.IN_ENV }}-${{ github.run_id }}
           path: ${{ env.RUN_DIR }}/media/*.mp4
           retention-days: 14
           if-no-files-found: warn
@@ -78,7 +83,7 @@ jobs:
         if: always() && env.RUN_DIR != ''
         uses: actions/upload-artifact@v4
         with:
-          name: model-mock-${{ inputs.env }}-${{ github.run_id }}
+          name: model-mock-${{ env.IN_ENV }}-${{ github.run_id }}
           path: ${{ env.RUN_DIR }}/checkpoints/
           retention-days: 14
           if-no-files-found: warn
@@ -86,7 +91,7 @@ jobs:
         if: always() && env.RUN_DIR != ''
         uses: actions/upload-artifact@v4
         with:
-          name: metrics-mock-${{ inputs.env }}-${{ github.run_id }}
+          name: metrics-mock-${{ env.IN_ENV }}-${{ github.run_id }}
           path: |
             ${{ env.RUN_DIR }}/summary.json
             ${{ env.RUN_DIR }}/*/*.csv
