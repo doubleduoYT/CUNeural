@@ -131,6 +131,7 @@ jobs:
           echo "CU_GAME_EXE=$(basename "$exe")" >> "$GITHUB_ENV"
           case "$(dirname "$exe")" in "$GITHUB_WORKSPACE"*) echo "::error::game inside workspace"; exit 1;; esac
           echo "game dir listing (top level):"; ls "$(dirname "$exe")" | head -20
+          echo "archive layout (depth 2, names only):"; find "$dest" -maxdepth 2 | sed "s|$dest|.|" | head -30
 
       - name: Real game probe
         if: env.MODE != 'wine-compat'
