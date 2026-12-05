@@ -48,7 +48,7 @@ namespace CUNeural.Bridge
             _running = true;
             _server = new Thread(Serve) { IsBackground = true, Name = "CUNeuralBridge" };
             _server.Start();
-            Logger.LogInfo("CUNeural bridge listening on 127.0.0.1:" + _port + " (runInBackground=true)");
+            Logger.LogInfo("CUNeural bridge starting on 127.0.0.1:" + _port + " (runInBackground=true, frame " + Time.frameCount + ")");
         }
 
         void ResolveTypes()
@@ -74,6 +74,7 @@ namespace CUNeural.Bridge
             {
                 listener = new TcpListener(IPAddress.Loopback, _port);
                 listener.Start();
+                Logger.LogInfo("bridge accept loop running on " + listener.LocalEndpoint);
                 while (_running)
                 {
                     var client = listener.AcceptTcpClient();
@@ -105,8 +106,19 @@ namespace CUNeural.Bridge
         }
 
         // ---- main thread ------------------------------------------------------
+        float _nextBeat;
+        int _beats;
+
         void Update()
         {
+            // Heartbeat in the BepInEx log: proves the Unity loop runs even if TCP does not.
+            if (_beats < 60 && Time.realtimeSinceStartup >= _nextBeat)
+            {
+                _nextBeat = Time.realtimeSinceStartup + 5f;
+                _beats++;
+                Logger.LogInfo("heartbeat frame=" + Time.frameCount + " realtime=" + Time.realtimeSinceStartup.ToString("F1")
+                               + " focused=" + Application.isFocused + " server_alive=" + (_server != null && _server.IsAlive));
+            }
             while (true)
             {
                 Request req;

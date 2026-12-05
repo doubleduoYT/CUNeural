@@ -205,7 +205,13 @@ def main():
                      **({"objects": summarize_objects(bridge_state0)} if args.redact
                         else {"scene_types": sorted(types)[:300], "state": bridge_state0}))
             except BridgeError as e:
-                mark("bridge", error=str(e))
+                import subprocess
+                try:  # which TCP ports are listening on this host (no game data)
+                    ss = subprocess.run(["ss", "-ltnH"], capture_output=True, text=True, timeout=10).stdout
+                    ports = sorted({ln.split()[3] for ln in ss.splitlines() if len(ln.split()) > 3})
+                except Exception as e2:
+                    ports = [f"ss failed: {e2!r}"]
+                mark("bridge", error=str(e), listening_tcp=ports)
 
         if args.observe_seconds > 0:
             timeline, prev, t_obs = [], None, time.time()
@@ -289,6 +295,12 @@ def main():
             except BridgeError as e:
                 mark("bridge_after_input", error=str(e))
             bridge.close()
+        # keep the first process's BepInEx log (the restart overwrites it); printed filtered by CI
+        import os
+        import shutil
+        gd = cfg.game_dir or os.environ.get("CU_GAME_DIR")
+        if gd and Path(gd, "BepInEx", "LogOutput.log").exists():
+            shutil.copy(Path(gd, "BepInEx", "LogOutput.log"), private / "bepinex_first_process.log")
         pid0 = env.proc.pid
         t = time.time()
         env.reset()

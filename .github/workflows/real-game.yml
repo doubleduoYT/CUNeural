@@ -217,11 +217,13 @@ jobs:
       - name: BepInEx log tail
         if: always() && env.MODE != 'wine-compat' && env.BRIDGE_MOD == 'true'
         run: |
-          f="$CU_GAME_DIR/BepInEx/LogOutput.log"
-          [ -f "$f" ] || { echo "no BepInEx log (doorstop did not load?)"; exit 0; }
-          echo "lines: $(wc -l < "$f"), unity-log lines: $(grep -c 'Unity Log' "$f" || true)"
-          if [ "$PUBLISH_RAW" = true ]; then tail -n 80 "$f"
-          else grep -E '^\[[A-Za-z]+ *: *(BepInEx|Preloader|CUNeural Bridge|HarmonyX)\]' "$f" | tail -n 40; fi
+          for f in "$OUT/private/bepinex_first_process.log" "$CU_GAME_DIR/BepInEx/LogOutput.log"; do
+            echo "== $(basename "$f")"
+            [ -f "$f" ] || { echo "missing"; continue; }
+            echo "lines: $(wc -l < "$f"), unity-log lines: $(grep -c 'Unity Log' "$f" || true)"
+            if [ "$PUBLISH_RAW" = true ]; then tail -n 80 "$f"
+            else grep -E '^\[[A-Za-z]+ *: *(BepInEx|Preloader|CUNeural Bridge|HarmonyX)\]' "$f" | tail -n 40; fi
+          done
 
       - name: Real game training (bounded)
         if: env.MODE == 'train'
