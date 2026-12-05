@@ -2,6 +2,8 @@
 
 Casualties: Unknown용 화면 기반 강화학습 프로젝트입니다. Gymnasium 환경과 PyTorch/SB3 기반 MLP PPO, CNN PPO, CNN+LSTM RecurrentPPO 정책을 제공합니다. 실행에는 LLM API가 필요 없습니다.
 
+[Windows 기본 훈련 5분 영상과 실제 PPO 체크포인트](https://github.com/doubleduoYT/CUNeural/actions/runs/47555751419/artifacts/15947129749)
+
 ## GitHub Actions에서 실행
 
 스마트폰에서 GitHub 저장소의 **Actions → CUNeural training → Run workflow**를 엽니다.

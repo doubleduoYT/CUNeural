@@ -41,8 +41,9 @@ resume=()
 if [[ -f runs/resume/latest.zip ]]; then resume=(--checkpoint runs/resume/latest.zip); fi
 "${cli[@]}" train --config "$profile" --out runs/vision --model "$MODEL" --steps "$TRAIN_STEPS" --seconds "$TRAIN_SECONDS" --save-every 128 "${resume[@]}"
 "${cli[@]}" record --config "$profile" --out runs/vision --model "$MODEL" --checkpoint runs/vision/latest.zip --seconds "$RECORD_SECONDS"
+timeout 10 wineserver -k || true
 ffmpeg -nostdin -hide_banner -loglevel error -i runs/vision/capture.avi -c:v libx264 -preset fast -pix_fmt yuv420p runs/vision/play.mp4
+.venv/bin/python scripts/verify_replay.py runs/vision "$RECORD_SECONDS"
 ffmpeg -nostdin -hide_banner -loglevel error -i runs/vision/play.mp4 -vf 'setpts=0.1*PTS' -r 15 -pix_fmt yuv420p runs/vision/timelapse.mp4
 rm runs/vision/capture.avi
-.venv/bin/python scripts/verify_replay.py runs/vision "$RECORD_SECONDS"
 .venv/bin/python scripts/event_clips.py runs/vision

@@ -142,15 +142,17 @@ def main():
             resume = ("--checkpoint", "runs/resume/latest.zip")
         cli("train", "--steps", str(steps), "--seconds", str(seconds), "--save-every", "128", *resume)
         cli("record", "--checkpoint", str(out / "latest.zip"), "--seconds", str(duration))
-        ffmpeg = ("ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error")
-        run(*ffmpeg, "-i", str(out / "capture.avi"), "-c:v", "libx264", "-pix_fmt", "yuv420p", str(out / "play.mp4"))
-        run(*ffmpeg, "-i", str(out / "play.mp4"), "-vf", "setpts=0.1*PTS", "-r", "15", str(out / "timelapse.mp4"))
-        run(sys.executable, "scripts/verify_replay.py", str(out), str(duration))
-        run(sys.executable, "scripts/event_clips.py", str(out))
     finally:
         if process.poll() is None:
             process.terminate()
             process.wait(timeout=10)
+
+    ffmpeg = ("ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error")
+    codec = ("-c:v", "libx264", "-preset", "fast", "-pix_fmt", "yuv420p")
+    run(*ffmpeg, "-i", str(out / "capture.avi"), *codec, str(out / "play.mp4"))
+    run(sys.executable, "scripts/verify_replay.py", str(out), str(duration))
+    run(*ffmpeg, "-i", str(out / "play.mp4"), "-vf", "setpts=0.1*PTS", "-r", "15", *codec, str(out / "timelapse.mp4"))
+    run(sys.executable, "scripts/event_clips.py", str(out))
 
 
 if __name__ == "__main__":
