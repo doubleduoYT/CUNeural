@@ -7,3 +7,4 @@ psutil>=6,<8
 gdown>=5,<6
 google-auth>=2,<3
 pytest>=8,<10
+pyautogui>=0.9.54,<1; sys_platform == "win32"

@@ -4,7 +4,7 @@ on:
     inputs:
       mode:
         type: choice
-        options: [mock, calibrate, vision]
+        options: [mock, calibrate, vision, calibrate-windows, vision-windows]
         default: mock
       model:
         type: choice
@@ -34,6 +34,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   train:
+    if: inputs.mode != 'calibrate-windows' && inputs.mode != 'vision-windows'
     name: ${{ inputs.mode || 'ci' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -85,6 +86,7 @@ jobs:
         if: inputs.mode == 'vision' || inputs.mode == 'calibrate'
         env:
           DRIVE_SERVICE_ACCOUNT_JSON: ${{ secrets.DRIVE_SERVICE_ACCOUNT_JSON }}
+          CU_GAME_URL: ${{ secrets.CU_GAME_URL }}
           GAME_DRIVE_ID: ${{ secrets.GAME_DRIVE_ID }}
           GAME_SHA256: ${{ secrets.GAME_SHA256 || '06864e335eed2cf8dc7faa7eee577297303b800f1e2b51e54bdfe1891744b431' }}
           PROFILE_DRIVE_ID: ${{ secrets.PROFILE_DRIVE_ID }}
@@ -128,4 +130,68 @@ jobs:
             runs/vision/*.zip
             runs/vision/tb/
             runs/vision/xvfb.log
+          retention-days: 7
+
+  windows:
+    if: inputs.mode == 'calibrate-windows' || inputs.mode == 'vision-windows'
+    runs-on: windows-2025
+    timeout-minutes: 35
+    env:
+      MODE: ${{ inputs.mode }}
+      MODEL: ${{ inputs.model }}
+      TRAIN_STEPS: ${{ inputs.steps }}
+      TRAIN_SECONDS: ${{ inputs.train_seconds }}
+      RECORD_SECONDS: ${{ inputs.record_seconds }}
+      RESUME_RUN: ${{ inputs.resume_run }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.7.1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        if: inputs.resume_run != '' && inputs.mode == 'vision-windows'
+        with:
+          name: cuneural-vision-windows
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.resume_run }}
+          path: runs/resume
+      - name: Fetch and verify private archives
+        env:
+          DRIVE_SERVICE_ACCOUNT_JSON: ${{ secrets.DRIVE_SERVICE_ACCOUNT_JSON }}
+          CU_GAME_URL: ${{ secrets.CU_GAME_URL }}
+          GAME_DRIVE_ID: ${{ secrets.GAME_DRIVE_ID }}
+          GAME_SHA256: ${{ secrets.GAME_SHA256 || '06864e335eed2cf8dc7faa7eee577297303b800f1e2b51e54bdfe1891744b431' }}
+          PROFILE_DRIVE_ID: ${{ secrets.PROFILE_DRIVE_ID }}
+          PROFILE_SHA256: ${{ secrets.PROFILE_SHA256 }}
+        run: |
+          python scripts/prepare_game.py --id-env GAME_DRIVE_ID --sha-env GAME_SHA256 --target private/game
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($env:MODE -eq 'vision-windows') {
+            python scripts/prepare_game.py --id-env PROFILE_DRIVE_ID --sha-env PROFILE_SHA256 --target private/profile
+          }
+      - name: Start game on Windows
+        env:
+          GAME_EXE: ${{ secrets.GAME_EXE }}
+        run: python scripts/run_windows.py
+      - name: Generate performance dashboard
+        if: always()
+        run: |
+          if (Test-Path runs/vision/training.jsonl) { python scripts/report.py runs/vision }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cuneural-${{ inputs.mode }}
+          path: |
+            runs/vision/*.json
+            runs/vision/*.jsonl
+            runs/vision/*.html
+            runs/vision/*.png
+            runs/vision/*.mp4
+            runs/vision/events/*.mp4
+            runs/vision/*.zip
+            runs/vision/tb/
           retention-days: 7

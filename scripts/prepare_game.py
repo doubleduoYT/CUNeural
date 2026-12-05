@@ -67,6 +67,11 @@ def main():
     parser.add_argument("--target", type=Path, required=True)
     args = parser.parse_args()
     file_id = os.environ.get(args.id_env, "")
+    if not file_id and args.id_env == "GAME_DRIVE_ID":
+        url = os.environ.get("CU_GAME_URL", "")
+        match = re.fullmatch(r"https://drive\.google\.com/file/d/([\w-]+)/view(?:\?[^#]*)?", url)
+        if match:
+            file_id = match.group(1)
     expected = os.environ.get(args.sha_env, "").lower()
     if not file_id or not re.fullmatch(r"[a-f0-9]{64}", expected):
         raise SystemExit(f"Set {args.id_env} and {args.sha_env} to a Drive ID and trusted SHA-256.")

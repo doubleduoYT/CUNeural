@@ -1,5 +1,6 @@
 """Backends expose public observations and perform one policy-selected action."""
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -78,6 +79,9 @@ class Vision:
         }
 
     def input(self, action):
+        if sys.platform == "win32":
+            self.windows_input(action)
+            return
         keys = action.get("keys", [])
         commands = []
         if "mouse" in action:
@@ -101,6 +105,38 @@ class Vision:
         finally:
             if keys:
                 subprocess.run(["xdotool", "keyup", *keys], check=True, timeout=5)
+
+    def windows_input(self, action):
+        import pyautogui
+
+        aliases = {"Return": "enter", "Shift_L": "shiftleft", "Control_L": "ctrlleft",
+                   "Alt_L": "altleft", "Escape": "esc"}
+        buttons = []
+        keys = []
+        try:
+            if "mouse" in action:
+                x, y = action["mouse"]
+                if not (0 <= x <= 1 and 0 <= y <= 1):
+                    raise ValueError("Mouse coordinates must lie in [0, 1].")
+                pyautogui.moveTo(
+                    self.region["left"] + round(x * (self.region["width"] - 1)),
+                    self.region["top"] + round(y * (self.region["height"] - 1)), _pause=False,
+                )
+            for key in action.get("keys", []):
+                key = aliases.get(key, key.lower())
+                if key not in pyautogui.KEYBOARD_KEYS:
+                    raise ValueError(f"Unknown Windows key: {key}")
+                pyautogui.keyDown(key, _pause=False)
+                keys.append(key)
+            if "click" in action:
+                pyautogui.mouseDown(button=action["click"], _pause=False)
+                buttons.append(action["click"])
+            time.sleep(action.get("seconds", self.tick))
+        finally:
+            for button in reversed(buttons):
+                pyautogui.mouseUp(button=button, _pause=False)
+            for key in reversed(keys):
+                pyautogui.keyUp(key, _pause=False)
 
     def reset(self, rng):
         deadline = time.monotonic() + self.settings.get("reset_timeout", 45)
