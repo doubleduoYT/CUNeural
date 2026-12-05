@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from typing import Iterable, Optional
 
 import numpy as np
-from Xlib import X, XK, display as xdisplay, error as xerror
+from Xlib import X, XK, display as xdisplay, error as xerror  # noqa: F401
 from Xlib.ext import xtest
 
 
@@ -132,10 +132,31 @@ class X11Session:
         except (xerror.BadWindow, xerror.BadDrawable) as e:
             raise WindowLost(f"window {win.id:#x} disappeared") from e
 
+    def wm_name(self) -> Optional[str]:
+        """Name of the running EWMH window manager, or None."""
+        try:
+            chk = self.root.get_full_property(self.d.intern_atom("_NET_SUPPORTING_WM_CHECK"), X.AnyPropertyType)
+            if not chk or not len(chk.value):
+                return None
+            return self._name(self.d.create_resource_object("window", int(chk.value[0]))) or "unknown"
+        except xerror.XError:
+            return None
+
     def focus(self, win: WindowInfo) -> None:
-        """Explicit focus: without a WM, _NET_ACTIVE_WINDOW is unavailable (measured)."""
+        """Activate the window: via the WM (_NET_ACTIVE_WINDOW) if one runs, plus X input focus.
+
+        Without a WM, _NET_ACTIVE_WINDOW is unavailable (measured) and Wine apps
+        may never receive WM_ACTIVATE.
+        """
+        from Xlib.protocol import event as xevent
         try:
             w = self.d.create_resource_object("window", win.id)
+            if self.wm_name():
+                atom = self.d.intern_atom("_NET_ACTIVE_WINDOW")
+                ev = xevent.ClientMessage(window=w, client_type=atom, data=(32, [2, X.CurrentTime, 0, 0, 0]))
+                self.root.send_event(ev, event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
+                self.d.sync()
+                time.sleep(0.2)
             w.raise_window()
             w.set_input_focus(X.RevertToParent, X.CurrentTime)
             self.d.sync()
@@ -162,6 +183,13 @@ class X11Session:
         stride = len(img.data) // h
         arr = buf.reshape(h, stride)[:, : w * 4].reshape(h, w, 4)
         return arr[:, :, [2, 1, 0]].copy()  # BGRX -> RGB
+
+    def active_window(self) -> Optional[int]:
+        try:
+            p = self.root.get_full_property(self.d.intern_atom("_NET_ACTIVE_WINDOW"), X.AnyPropertyType)
+            return int(p.value[0]) if p and len(p.value) else None
+        except xerror.XError:
+            return None
 
     def screen_size(self) -> tuple[int, int]:
         s = self.d.screen()

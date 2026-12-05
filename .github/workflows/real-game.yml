@@ -67,7 +67,7 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends wine64 xvfb mesa-utils libgl1-mesa-dri \
-            ffmpeg unzip p7zip-full tesseract-ocr
+            ffmpeg unzip p7zip-full tesseract-ocr openbox
           # Wine 9.0 aborts with "free(): invalid pointer" if /run/user/<uid> is missing (measured)
           sudo install -d -m 700 -o "$(id -u)" "/run/user/$(id -u)"
           # diagnostics only (never fatal): Wine 9 vs 10 package layouts differ
@@ -140,6 +140,25 @@ jobs:
           case "$(dirname "$exe")" in "$GITHUB_WORKSPACE"*) echo "::error::game inside workspace"; exit 1;; esac
           echo "game dir listing (top level):"; ls "$(dirname "$exe")" | head -20
           echo "archive layout (depth 2, names only):"; find "$dest" -maxdepth 2 | sed "s|$dest|.|" | head -30
+
+      - name: Recon (Unity version, managed assembly names; for the bridge mod)
+        if: env.MODE != 'wine-compat'
+        timeout-minutes: 5
+        run: |
+          data="$CU_GAME_DIR/CasualtiesUnknown_Data"
+          echo "scripting backend: $([ -d "$data/Managed" ] && echo Mono || echo 'IL2CPP?')"
+          echo "unity version: $(strings -n 8 "$data/globalgamemanagers" 2>/dev/null | grep -m1 -E '^[0-9]{4}\.[0-9]+\.[0-9]+[abfp][0-9]+' || echo unknown)"
+          python -m pip install -q dnfile
+          python scripts/recon_assemblies.py "$data/Managed" --out "$OUT/recon.json" > /dev/null
+          python - "$OUT/recon.json" <<'PY'
+          import json, sys
+          r = json.load(open(sys.argv[1]))
+          print("managed dlls:", len(r["managed_dlls"]), [d for d in r["managed_dlls"] if not d.startswith(("System", "Unity", "mscorlib", "Mono"))])
+          for a in r["scanned"]:
+              print(f"== {a['assembly']}: {a.get('n_types')} types, {len(a.get('matches', []))} keyword matches")
+              for t in a.get("matches", [])[:400]:
+                  print(f"{t['type']} | F: {', '.join(t['fields'][:25])} | M: {', '.join(t['methods'][:25])}"[:600])
+          PY
 
       - name: Real game probe
         if: env.MODE != 'wine-compat'

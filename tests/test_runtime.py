@@ -209,3 +209,16 @@ def test_wine_notepad_capture_and_input(vd, tmp_path):
         s.close()
     print(f"wine={diag['wine']} boot_s={boot_s:.1f} changed_px={changed}")
     assert changed > 50
+
+
+@pytest.mark.skipif(not shutil.which("openbox"), reason="openbox not installed")
+def test_window_manager_activation(monkeypatch):
+    monkeypatch.setenv("PYTHONPATH", ROOT)
+    env = RealGameEnv(_fixture_cfg(window_manager="openbox"))
+    try:
+        env.reset()
+        assert env.x.wm_name() == "Openbox"
+        assert env.x.active_window() == env.win.id
+        env.step(2)
+    finally:
+        env.close()

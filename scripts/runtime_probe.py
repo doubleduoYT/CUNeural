@@ -148,8 +148,10 @@ def main():
             print("running diagnostics ...", flush=True)
             mark("diagnostics", **diagnostics(env._prefix))
         obs, info = env.reset()
+        active = env.x.active_window()
         mark("launch", seconds=round(info["launch_seconds"], 2), window=info["window"],
-             process_alive=env.proc.alive())
+             process_alive=env.proc.alive(), window_manager=env.x.wm_name(),
+             active_window_is_game=(active == env.win.id) if active is not None else None)
 
         if args.observe_seconds > 0:
             timeline, prev, t_obs = [], None, time.time()

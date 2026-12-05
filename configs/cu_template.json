@@ -3,7 +3,8 @@
   "_unverified": [
     "all key bindings (a/d/space gave 0 changed px on the first screen, which is probably a menu)",
     "how to get from the first screen into gameplay (reset_keys)",
-    "play_area (HUD exclusion)"
+    "play_area (HUD exclusion)",
+    "window_manager=openbox: added because clicks on the warning screen had no effect without a WM (Unity may pause while unfocused)"
   ],
   "name": "casualties-unknown",
   "data_source": "actual",
@@ -72,5 +73,6 @@
     "window title 'CasualtiesUnknown', 1280x720 windowed (run 47549079832)",
     "-force-glcore fails: 'Failed to initialize player / InitializeEngineGraphics failed'; default D3D11 via wined3d works",
     "launch ~11.8 s, restart ~11.3 s"
-  ]
+  ],
+  "window_manager": "openbox"
 }

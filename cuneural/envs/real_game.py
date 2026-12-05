@@ -53,6 +53,7 @@ class GameConfig:
     window_exclude_regex: Optional[str] = None
     match_pid: bool = False                # Wine windows carry Wine's pid, so default off
     screen: tuple[int, int] = (1280, 720)
+    window_manager: Optional[str] = None   # e.g. "openbox"; Unity may pause while unfocused
     startup_timeout: float = 120.0
     ready_delay: float = 2.0
     reset_keys: list[list[str]] = field(default_factory=list)   # taps after (re)start
@@ -118,7 +119,7 @@ class RealGameEnv(gym.Env):
 
         self._own_display: Optional[VirtualDisplay] = None
         if display is None:
-            self._own_display = VirtualDisplay(*self.cfg.screen).start()
+            self._own_display = VirtualDisplay(*self.cfg.screen, window_manager=self.cfg.window_manager).start()
             display = self._own_display.name
         self.display = display
         self._prefix: Optional[WinePrefix] = None
