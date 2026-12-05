@@ -117,3 +117,14 @@ Base: `ccr-130dba28-ccn6uv` @ `b1438cf`. Codex's unpublished work is untouched; 
   - Unquoted `:` in YAML.
   - `/usr/lib/wine/` no longer exists on Wine 10.
   - A recursive glob over `/usr/lib` hung the runner for 27 min (run 47541859101, which I cancelled). Fixed with fixed candidate paths, per-step `timeout-minutes` and `faulthandler` hang dumps.
+
+### Eval protocol fix (after CI negative result)
+- Reproduced the CI failure locally with seed 2: identical stagnation, return 0.49 and 61 steps. This rules out an environment bug.
+- Sampled actions from the same checkpoint reach the goal 20/20; argmax actions loop at cell (3,4) 20/20. Training to 100k steps did not fix argmax.
+- `train.py` now evaluates `deterministic` and `stochastic` separately (`eval_det/`, `eval_sto/`).
+- `scripts/seed_sweep.py` aggregates results across seeds.
+- 3-seed local sweep (30k steps), goal rate per seed:
+  - random: 0.4 / 0.4 / 0.2
+  - PPO argmax: 1 / 1 / 0
+  - PPO sampled: 1 / 1 / 1
+- `train-mock` now runs the sweep (`seeds` input, max 5).

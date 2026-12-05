@@ -5,7 +5,12 @@ X11 fixture, or the real game (via a JSON GameConfig).
 Phases and outputs under <out>/<run_id>/:
   random/  seeded random-policy baseline   (metrics + video)
   train/   PPO training on env 0           (metrics + video of every Nth step)
-  eval/    reloaded final checkpoint        (metrics + video)
+  eval_det/ reloaded final checkpoint, argmax actions      (metrics + video)
+  eval_sto/ reloaded final checkpoint, sampled actions      (metrics + video)
+
+Both eval modes are reported because a policy that has learned the task can
+still loop forever under argmax (measured on the mock: seed 2 reached the
+goal 20/20 sampled vs 0/20 argmax).
   checkpoints/*.zip, media/*.mp4, summary.json
 
 Everything carries data_source (mock/actual). Training stops at --timesteps
@@ -98,6 +103,7 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--baseline-episodes", type=int, default=10)
     ap.add_argument("--eval-episodes", type=int, default=10)
+    ap.add_argument("--eval-modes", default="deterministic,stochastic")
     ap.add_argument("--record-train-every", type=int, default=1, help="record every Nth training frame")
     ap.add_argument("--checkpoint-every", type=int, default=10_000)
     ap.add_argument("--video-fps", type=float, default=10.0)
@@ -193,12 +199,20 @@ def main():
 
     # 3) evaluate the reloaded checkpoint ---------------------------------------
     model = PPO.load(final, device="cpu")
-    ev = wrapped("eval")
-    ppo_res = run_policy(ev, lambda o: int(model.predict(o, deterministic=True)[0]), args.eval_episodes,
+    model.set_random_seed(args.seed + 777)
+    ppo_eval: dict = {}
+    for mode in [m.strip() for m in args.eval_modes.split(",") if m.strip()]:
+        if mode not in ("deterministic", "stochastic"):
+            raise SystemExit(f"unknown eval mode {mode}")
+        det = mode == "deterministic"
+        tag = "eval_det" if det else "eval_sto"
+        ev = wrapped(tag)
+        res = run_policy(ev, lambda o, d=det: int(model.predict(o, deterministic=d)[0]), args.eval_episodes,
                          20_000, args.frame_stack)
-    export(ev, media, "eval", scale, report)
-    ev.close()
-    ev.logger.close()
+        export(ev, media, tag, scale, report)
+        ev.close()
+        ev.logger.close()
+        ppo_eval[mode] = summarise(res)
 
     summary = {
         "data_source": data_source,
@@ -213,7 +227,7 @@ def main():
         "train_seconds": round(train_s, 1),
         "total_seconds": round(time.time() - t0, 1),
         "random_baseline": summarise(random_res),
-        "ppo_reloaded_checkpoint": summarise(ppo_res),
+        "ppo_reloaded_checkpoint": ppo_eval,
         "media": report,
         "checkpoints": sorted(p.name for p in ckpt_dir.glob("*.zip")),
         "notes": ["train video shows env 0 only" + (f" (of {n_envs})" if n_envs > 1 else ""),

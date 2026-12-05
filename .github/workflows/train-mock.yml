@@ -19,8 +19,11 @@ on:
         description: "PPO timesteps (capped at 200000)"
         default: "30000"
       max_minutes:
-        description: "training wall-clock limit in minutes (capped at 40)"
-        default: "20"
+        description: "training wall-clock limit per seed in minutes (capped at 15)"
+        default: "10"
+      seeds:
+        description: "comma-separated seeds (max 5); results are aggregated"
+        default: "0,1,2"
 
 permissions:
   contents: read
@@ -36,7 +39,8 @@ jobs:
     env:
       IN_ENV: ${{ inputs.env || 'mock' }}
       IN_STEPS: ${{ inputs.timesteps || '30000' }}
-      IN_MIN: ${{ inputs.max_minutes || '20' }}
+      IN_MIN: ${{ inputs.max_minutes || '10' }}
+      IN_SEEDS: ${{ inputs.seeds || '0,1,2' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -52,23 +56,24 @@ jobs:
         run: |
           set -euo pipefail
           steps=$(python -c "import os;print(max(1,min(200000,int(os.environ['IN_STEPS']))))")
-          mins=$(python -c "import os;print(max(1.0,min(40.0,float(os.environ['IN_MIN']))))")
+          mins=$(python -c "import os;print(max(1.0,min(15.0,float(os.environ['IN_MIN']))))")
+          seeds=$(python -c "import os;s=[int(x) for x in os.environ['IN_SEEDS'].split(',') if x.strip()][:5];print(','.join(map(str,s)))")
           if [ "$IN_ENV" = fixture ]; then
             spec=configs/fixture.json; extra="--n-steps 128 --checkpoint-every 1024 --baseline-episodes 2 --eval-episodes 2"
           else
             spec=mock; extra="--record-train-every 4"
           fi
           export PYTHONPATH=$PWD
-          python scripts/train.py --env "$spec" --timesteps "$steps" --max-train-minutes "$mins" \
-            --out runs/train $extra | tee train_log.txt
-          echo "RUN_DIR=$(grep '^OUTPUT_DIR=' train_log.txt | cut -d= -f2)" >> "$GITHUB_ENV"
+          python scripts/seed_sweep.py --seeds "$seeds" --out runs/sweep -- --env "$spec" \
+            --timesteps "$steps" --max-train-minutes "$mins" $extra | tee train_log.txt
+          echo "RUN_DIR=$(grep '^SWEEP_DIR=' train_log.txt | cut -d= -f2)" >> "$GITHUB_ENV"
       - name: Job summary
         if: always() && env.RUN_DIR != ''
         run: |
           {
             echo "## train-mock (${{ env.IN_ENV }}) - NOT the real game"
             echo '```json'
-            python -c "import json,sys;s=json.load(open(sys.argv[1]));print(json.dumps({k:s[k] for k in ['data_source','timesteps_trained','stopped_by_wall_clock','train_seconds','random_baseline','ppo_reloaded_checkpoint']},indent=1))" "$RUN_DIR/summary.json"
+            python -c "import json,sys;s=json.load(open(sys.argv[1]));print(json.dumps({k:s[k] for k in ['data_source','seeds','failed_seeds','aggregate']},indent=1))" "$RUN_DIR/sweep.json"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Upload videos
@@ -76,7 +81,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: videos-mock-${{ env.IN_ENV }}-${{ github.run_id }}
-          path: ${{ env.RUN_DIR }}/media/*.mp4
+          path: ${{ env.RUN_DIR }}/seed*/*/media/*.mp4
           retention-days: 14
           if-no-files-found: warn
       - name: Upload model checkpoints
@@ -84,7 +89,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: model-mock-${{ env.IN_ENV }}-${{ github.run_id }}
-          path: ${{ env.RUN_DIR }}/checkpoints/
+          path: ${{ env.RUN_DIR }}/seed*/*/checkpoints/
           retention-days: 14
           if-no-files-found: warn
       - name: Upload metrics and summary
@@ -93,7 +98,8 @@ jobs:
         with:
           name: metrics-mock-${{ env.IN_ENV }}-${{ github.run_id }}
           path: |
-            ${{ env.RUN_DIR }}/summary.json
-            ${{ env.RUN_DIR }}/*/*.csv
+            ${{ env.RUN_DIR }}/sweep.json
+            ${{ env.RUN_DIR }}/seed*/*/summary.json
+            ${{ env.RUN_DIR }}/seed*/*/*/*.csv
             train_log.txt
           retention-days: 14
