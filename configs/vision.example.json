@@ -14,7 +14,7 @@
     "reset_routes": [],
     "templates": {}
   },
-  "reward": {"step": -0.01, "death": -2.0, "progress": 0.0, "goal": 3.0, "injury": -0.5},
+  "reward": {"step": -0.001, "death": -2.0, "progress": 0.0, "goal": 3.0, "injury": -0.5},
   "ppo": {
     "learning_rate": 0.0003, "batch_size": 32, "n_steps": 128, "gamma": 0.99,
     "gae_lambda": 0.95, "clip_range": 0.2, "ent_coef": 0.01, "vf_coef": 0.5,

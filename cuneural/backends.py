@@ -54,6 +54,8 @@ class Vision:
         self.tick = tick
         self.settings = settings
         self.lost_frames = 0
+        self.paid_signals = set()
+        self.last_state = {}
         self.screen = MSS()
         left, top, width, height = settings["region"]
         self.region = dict(left=left, top=top, width=width, height=height)
@@ -78,10 +80,17 @@ class Vision:
                 raise ValueError(f"Template larger than search region: {name}")
             self.templates[name] = (template, (x, y, w, h), spec.get("threshold", 0.9))
         detectors = self.templates.keys() | self.signatures.keys()
+        self.progress_detectors = set(settings.get("progress_templates", []))
+        if not self.progress_detectors <= detectors:
+            raise ValueError("Some progress templates are missing.")
         if "playing" not in detectors or ("death" not in detectors and not settings.get("allow_unverified_death")):
             raise ValueError("Vision requires calibrated playing and death templates.")
 
     def frame(self):
+        if sys.platform == "win32" and (pid := os.environ.get("CUNEURAL_GAME_PID")):
+            from .windows_display import require_foreground
+
+            require_foreground(int(pid))
         return np.asarray(self.screen.grab(self.region))[:, :, :3].copy()
 
     def detect(self, frame):
@@ -165,13 +174,20 @@ class Vision:
     def reset(self, rng):
         deadline = time.monotonic() + self.settings.get("reset_timeout", 45)
         fired = set()
+        routes = self.settings["reset_routes"]
         while time.monotonic() < deadline:
             frame = self.frame()
             state = self.detect(frame)
-            if state["playing"] and not any(state.get(key) for key in ("death", "goal", "menu")):
+            blocked = any(state.get(key) for key in ("death", "goal", "menu"))
+            blocked |= any(state[route["when"]] for route in routes)
+            if state["playing"] and not blocked:
                 self.lost_frames = 0
+                if any(self.last_state.get(key) for key in ("death", "goal")):
+                    self.paid_signals.clear()
+                self.paid_signals.update(name for name in self.progress_detectors if state[name])
+                self.last_state = state
                 return frame, {"detected": state}
-            for route in self.settings["reset_routes"]:
+            for route in routes:
                 trigger = route["when"]
                 if state[trigger] and trigger not in fired:
                     for action in route["actions"]:
@@ -189,7 +205,14 @@ class Vision:
         self.lost_frames = 0 if known else self.lost_frames + 1
         if self.lost_frames >= self.settings.get("max_lost_frames", 30):
             raise RuntimeError("Gameplay capture no longer matches any calibrated state.")
+        active = {name for name in self.progress_detectors if state[name]}
+        progress = len(active - self.paid_signals) if state["playing"] else 0
+        if state["playing"]:
+            self.paid_signals.update(active)
+        injury = state.get("injury", False) and not self.last_state.get("injury", False)
+        self.last_state = state
         return frame, {
+            "progress": progress, "injury": injury,
             "death": state.get("death", False), "goal": state.get("goal", False),
             "detected": state, "death_cause": "unknown" if state.get("death") else None,
         }

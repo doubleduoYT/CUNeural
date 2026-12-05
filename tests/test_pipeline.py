@@ -74,8 +74,10 @@ def test_vision_detections_and_reset_require_gameplay(tmp_path, monkeypatch):
     rng = np.random.default_rng(2)
     pattern = rng.integers(0, 256, (8, 9), dtype=np.uint8)
     death = rng.integers(0, 256, (8, 9), dtype=np.uint8)
+    progress = rng.integers(0, 256, (8, 9), dtype=np.uint8)
     cv2.imwrite(str(tmp_path / "playing.png"), pattern)
     cv2.imwrite(str(tmp_path / "death.png"), death)
+    cv2.imwrite(str(tmp_path / "progress.png"), progress)
     frame = np.zeros((32, 32, 4), dtype=np.uint8)
 
     class Display:
@@ -88,15 +90,22 @@ def test_vision_detections_and_reset_require_gameplay(tmp_path, monkeypatch):
     monkeypatch.setattr(mss, "MSS", Display)
     settings = {
         "region": [0, 0, 32, 32], "reset_timeout": 0.01, "reset_routes": [],
+        "progress_templates": ["progress"],
         "templates": {
             "playing": {"file": "playing.png", "region": [0, 0, 12, 12]},
             "death": {"file": "death.png", "region": [20, 20, 12, 12]},
+            "progress": {"file": "progress.png", "region": [20, 0, 12, 12]},
         },
     }
     env = Vision(settings, 0, tmp_path)
     frame[:8, :9, :3] = pattern[:, :, None]
     _, info = env.reset(rng)
-    assert info["detected"] == {"playing": True, "death": False}
+    assert info["detected"] == {"playing": True, "death": False, "progress": False}
+    frame[:8, 20:29, :3] = progress[:, :, None]
+    assert env.step({"name": "idle"})[1]["progress"] == 1
+    assert env.step({"name": "idle"})[1]["progress"] == 0
+    env.reset(rng)
+    assert env.step({"name": "idle"})[1]["progress"] == 0
     frame[20:28, 20:29, :3] = death[:, :, None]
     _, info = env.step({"name": "idle"})
     assert info["death"]

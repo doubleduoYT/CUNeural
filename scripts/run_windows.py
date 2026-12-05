@@ -26,6 +26,8 @@ def capture(output, desktop):
 def main():
     import pyautogui
 
+    from cuneural.windows_display import require_foreground
+
     pyautogui.FAILSAFE = False
     root = Path("private/game").resolve()
     game = (root / (os.environ.get("GAME_EXE") or "Casualties Unknown/CasualtiesUnknown.exe")).resolve()
@@ -53,23 +55,27 @@ def main():
                 time.sleep(25)
                 if process.poll() is not None:
                     raise RuntimeError(f"Game exited during startup (code {process.returncode}).")
+                require_foreground(process.pid)
                 before = capture(out / "launch.png", desktop)
                 pyautogui.moveTo(before.shape[1] // 2, before.shape[0] // 2)
                 pyautogui.mouseDown()
                 time.sleep(0.4)
                 pyautogui.mouseUp()
                 time.sleep(12)
+                require_foreground(process.pid)
                 after = capture(out / "after-click.png", desktop)
                 changed = float(np.mean(np.max(cv2.absdiff(before, after), axis=2) > 24))
                 pyautogui.keyDown("esc")
                 time.sleep(0.3)
                 pyautogui.keyUp("esc")
                 time.sleep(8)
+                require_foreground(process.pid)
                 capture(out / "menu.png", desktop)
                 actions = json.loads(os.environ.get("CALIBRATION_ACTIONS") or "[]")
                 if not isinstance(actions, list) or len(actions) > 8:
                     raise ValueError("Calibration accepts up to eight click/key actions.")
                 for index, action in enumerate(actions, start=1):
+                    require_foreground(process.pid)
                     delay = float(action.get("wait", 3))
                     if not 0 <= delay <= 25:
                         raise ValueError("Calibration wait must be between 0 and 25 seconds.")
@@ -89,6 +95,7 @@ def main():
                         time.sleep(0.3)
                         pyautogui.keyUp(key)
                     time.sleep(delay)
+                    require_foreground(process.pid)
                     capture(out / f"step-{index:02d}.png", desktop)
                 folder = Path(os.environ["USERPROFILE"]) / "AppData/LocalLow/Orsoniks/CasualtiesUnknown"
                 log = folder / "Player.log"
@@ -111,6 +118,18 @@ def main():
         def cli(command, *options):
             run(*(command if item == "{command}" else item for item in base), *options)
 
+        deadline = time.monotonic() + 60
+        while True:
+            if process.poll() is not None:
+                raise RuntimeError(f"Game exited during startup (code {process.returncode}).")
+            try:
+                require_foreground(process.pid)
+            except RuntimeError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.5)
+            else:
+                break
         cli("preflight")
         resume = ()
         if os.environ.get("RESUME_RUN"):

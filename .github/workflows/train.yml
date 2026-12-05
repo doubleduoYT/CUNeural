@@ -206,7 +206,7 @@ jobs:
       - name: Start game on Windows
         env:
           GAME_EXE: ${{ secrets.GAME_EXE }}
-        run: python scripts/run_windows.py
+        run: python -m scripts.run_windows
       - name: Generate performance dashboard
         if: always()
         run: |
