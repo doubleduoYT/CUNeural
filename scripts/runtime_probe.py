@@ -129,9 +129,29 @@ def process_diagnostics(env, private: Path, redact: bool) -> dict:
     time.sleep(3.0)
     b = procs()
     hz = os.sysconf("SC_CLK_TCK")
-    plist = [{**v, "cpu_pct_3s": round(100 * (v["cpu_ticks"] - a.get(k, v)["cpu_ticks"]) / hz / 3.0, 1)}
+    plist = [{**v, "pid": k, "cpu_pct_3s": round(100 * (v["cpu_ticks"] - a.get(k, v)["cpu_ticks"]) / hz / 3.0, 1)}
              for k, v in b.items()]
     d: dict = {"processes": plist}
+
+    def task_ticks(pid):
+        out = {}
+        for t in Path(f"/proc/{pid}/task").iterdir():
+            try:
+                st = (t / "stat").read_text().rsplit(")", 1)[1].split()
+                out[t.name] = ((t / "comm").read_text().strip()[:30], int(st[11]) + int(st[12]), st[0])
+            except OSError:
+                continue
+        return out
+    for pr in [x for x in plist if x["threads"] >= 10 and x["cpu_pct_3s"] > 20]:
+        try:
+            t0 = task_ticks(pr["pid"])
+            time.sleep(3.0)
+            t1 = task_ticks(pr["pid"])
+        except OSError:
+            continue
+        busy = sorted(((round(100 * (v[1] - t0.get(k, v)[1]) / hz / 3.0, 1), v[0], v[2], k) for k, v in t1.items()),
+                      reverse=True)
+        pr["busiest_threads"] = [{"cpu_pct": c, "comm": n, "state": st, "linux_tid": int(k)} for c, n, st, k in busy[:8]]
     if env is not None and env._prefix is not None:
         from cuneural.runtime.wine import find_wine
         try:
@@ -143,13 +163,15 @@ def process_diagnostics(env, private: Path, redact: bool) -> dict:
             for ln in text.splitlines():
                 m = re.match(r"\s*Backtracing for thread (\w+) in process (\w+) \((.*?)\)", ln)
                 if m:
-                    cur = {"tid": m.group(1), "proc": Path(m.group(3).replace("\\", "/")).name, "top": []}
+                    cur = {"tid": m.group(1), "proc": Path(m.group(3).replace("\\", "/")).name, "top": [], "modules": []}
                     if cur["proc"].lower() in _WINE_SYSTEM_PROCS:
                         cur = None  # Wine's own helper processes: not interesting
                     else:
                         threads.append(cur)
                     continue
                 m = re.search(r"(?:\s(\w[\w@.]*)\+0x[0-9a-f]+.*)?\bin (\w[\w.]*)", ln)
+                if cur is not None and m and re.match(r"\s*=?>?\s*\d+ 0x", ln) and m.group(2) not in cur["modules"]:
+                    cur["modules"].append(m.group(2))
                 if cur is not None and m and len(cur["top"]) < 8 and re.match(r"\s*=?>?\s*\d+ 0x", ln):
                     fn = m.group(1) or "?"
                     mod = m.group(2)
@@ -363,6 +385,13 @@ def main():
             except BridgeError as e:
                 mark("bridge_after_input", error=str(e))
             bridge.close()
+        gd0 = cfg.game_dir or __import__("os").environ.get("CU_GAME_DIR")
+        lg = Path(gd0, "BepInEx", "LogOutput.log") if gd0 else None
+        if lg and lg.exists():
+            import re as _re
+            beats = [ln for ln in lg.read_text(errors="replace").splitlines() if "heartbeat frame=" in ln]
+            mark("bepinex_heartbeats", count=len(beats),
+                 last=_re.search(r"frame=\d+ realtime=[\d.]+ focused=\w+", beats[-1]).group(0) if beats else None)
         # keep the first process's BepInEx log (the restart overwrites it); printed filtered by CI
         import os
         import shutil

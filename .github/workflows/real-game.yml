@@ -214,17 +214,24 @@ jobs:
           python scripts/runtime_probe.py --config "$CONFIG" --game-exe "$CU_GAME_EXE" --out "$OUT" \
             --launch-args "-screen-fullscreen 0 -screen-width 1280 -screen-height 720" "${media[@]}"
 
-      - name: "Hypothesis: audio init blocks the main thread (Wine audio drivers disabled)"
+      - name: "Renderer variants (main thread spins at 100% CPU in UnityPlayer)"
         if: env.MODE == 'probe' && env.BRIDGE_MOD == 'true'
         continue-on-error: true
-        timeout-minutes: 12
+        timeout-minutes: 20
         env:
           CUNEURAL_BRIDGE_PORT: ${{ env.BRIDGE_PORT }}
         run: |
-          python scripts/runtime_probe.py --config "$CONFIG" --game-exe "$CU_GAME_EXE" --out "$OUT/noaudio" \
-            --observe-seconds 10 --explore-menus 2 --redact --bridge-port "$BRIDGE_PORT" --process-diagnostics \
-            --wine-dll-overrides "winhttp=n,b;winepulse.drv,winealsa.drv,wineoss.drv=d"
-          cp "$OUT/noaudio/report.json" "$OUT/report_noaudio.json" || true
+          i=0
+          for v in "-force-gfx-direct" "-force-d3d11-singlethreaded"; do
+            i=$((i+1))
+            echo "::group::variant $v"
+            python scripts/runtime_probe.py --config "$CONFIG" --game-exe "$CU_GAME_EXE" --out "$OUT/variant$i" \
+              --launch-args "-screen-fullscreen 0 -screen-width 1280 -screen-height 720 $v" \
+              --observe-seconds 20 --explore-menus 2 --redact --bridge-port "$BRIDGE_PORT" --process-diagnostics \
+              --wine-dll-overrides "winhttp=n,b" || true
+            cp "$OUT/variant$i/report.json" "$OUT/report_variant$i.json" || true
+            echo "::endgroup::"
+          done
 
       - name: BepInEx log tail
         if: always() && env.MODE != 'wine-compat' && env.BRIDGE_MOD == 'true'
@@ -277,7 +284,7 @@ jobs:
           path: |
             ${{ env.OUT }}/report.json
             ${{ env.OUT }}/report_glcore.json
-            ${{ env.OUT }}/report_noaudio.json
+            ${{ env.OUT }}/report_variant*.json
             ${{ env.OUT }}/game_process.log
             ${{ env.OUT }}/train_log.txt
             ${{ env.OUT }}/train/*/summary.json
