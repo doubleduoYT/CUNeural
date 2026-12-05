@@ -16,7 +16,7 @@ on:
   # CU_GAME_URL secret exists, otherwise wine-compat.
   push:
     branches: [claude/runtime-probe]
-    paths: [.github/workflows/real-game.yml]
+    paths: [.github/workflows/real-game.yml, mod/**]
   workflow_dispatch:
     inputs:
       mode:
@@ -35,6 +35,10 @@ on:
       max_minutes:
         description: "train mode: training wall-clock minutes (capped at 60)"
         default: "30"
+      bridge_mod:
+        description: "install BepInEx 5 + the CUNeural bridge plugin into the runner-local game copy"
+        type: boolean
+        default: true
       publish_actual_media:
         description: "upload actual gameplay PNG/MP4 as artifacts (public repo: visible to signed-in users)"
         type: boolean
@@ -56,6 +60,11 @@ jobs:
       MODE: ${{ inputs.mode || (secrets.CU_GAME_URL != '' && 'probe' || 'wine-compat') }}
       CONFIG: ${{ inputs.config || 'configs/cu_template.json' }}
       PUBLISH_MEDIA: ${{ inputs.publish_actual_media && 'true' || 'false' }}
+      # push runs have no inputs: default the bridge on
+      BRIDGE_MOD: ${{ (inputs.bridge_mod == false) && 'false' || 'true' }}
+      BRIDGE_PORT: "47800"
+      BEPINEX_URL: https://github.com/BepInEx/BepInEx/releases/download/v5.4.23.2/BepInEx_win_x64_5.4.23.2.zip
+      BEPINEX_SHA256: f752ce4e838f4c305b9da1404b6745f2cff23b8bfd494f79f0c84d0a01f59b46
       PYTHONPATH: ${{ github.workspace }}
       OUT: ${{ github.workspace }}/runs/real
     steps:
@@ -67,7 +76,7 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends wine64 xvfb mesa-utils libgl1-mesa-dri \
-            ffmpeg unzip p7zip-full tesseract-ocr openbox
+            ffmpeg unzip p7zip-full tesseract-ocr openbox mono-mcs
           # Wine 9.0 aborts with "free(): invalid pointer" if /run/user/<uid> is missing (measured)
           sudo install -d -m 700 -o "$(id -u)" "/run/user/$(id -u)"
           # diagnostics only (never fatal): Wine 9 vs 10 package layouts differ
@@ -161,11 +170,36 @@ jobs:
                   print(f"{t['type']} | F: {', '.join(t['fields'][:25])} | M: {', '.join(t['methods'][:25])}"[:600])
           PY
 
+      - name: Install BepInEx 5 + CUNeural bridge (runner-local game copy only)
+        if: env.MODE != 'wine-compat' && env.BRIDGE_MOD == 'true'
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          tmp="$RUNNER_TEMP/bepinex"; mkdir -p "$tmp"
+          curl -fsSL --retry 3 -o "$tmp/bep.zip" "$BEPINEX_URL"
+          echo "$BEPINEX_SHA256  $tmp/bep.zip" | sha256sum -c -
+          unzip -q -o "$tmp/bep.zip" -d "$CU_GAME_DIR"
+          m="$CU_GAME_DIR/CasualtiesUnknown_Data/Managed"
+          refs=(-r:"$m/UnityEngine.dll" -r:"$m/UnityEngine.CoreModule.dll" -r:"$CU_GAME_DIR/BepInEx/core/BepInEx.dll")
+          mkdir -p "$CU_GAME_DIR/BepInEx/plugins"
+          dll="$CU_GAME_DIR/BepInEx/plugins/CUNeuralBridge.dll"
+          # Prefer the game's own corlib so the plugin binds to exactly what Unity loads.
+          if ! mcs -nostdlib -target:library -r:"$m/mscorlib.dll" -r:"$m/System.dll" -r:"$m/System.Core.dll" \
+               -r:"$m/netstandard.dll" "${refs[@]}" -out:"$dll" mod/CUNeuralBridge/Plugin.cs; then
+            echo "::warning::compile against game corlib failed; retrying with Mono's default corlib"
+            mcs -target:library -r:"$m/netstandard.dll" "${refs[@]}" -out:"$dll" mod/CUNeuralBridge/Plugin.cs
+          fi
+          ls -la "$CU_GAME_DIR/BepInEx/plugins"
+          echo "PROBE_BRIDGE_ARGS=--bridge-port $BRIDGE_PORT --wine-dll-overrides winhttp=n,b" >> "$GITHUB_ENV"
+
       - name: Real game probe
         if: env.MODE != 'wine-compat'
         timeout-minutes: 25
+        env:
+          CUNEURAL_BRIDGE_PORT: ${{ env.BRIDGE_PORT }}
         run: |
           media=(); [ "$PUBLISH_MEDIA" = true ] && media=(--save-media "$OUT/media")
+          read -r -a media <<< "${media[*]} ${PROBE_BRIDGE_ARGS:-}"
           if python scripts/runtime_probe.py --config "$CONFIG" --game-exe "$CU_GAME_EXE" \
                --observe-seconds 15 --explore-menus 8 --out "$OUT" "${media[@]}"; then exit 0; fi
           # Fallback: let Unity pick its default renderer (D3D11 via wined3d) instead of -force-glcore
@@ -173,6 +207,12 @@ jobs:
           mv "$OUT/report.json" "$OUT/report_glcore.json" || true
           python scripts/runtime_probe.py --config "$CONFIG" --game-exe "$CU_GAME_EXE" --out "$OUT" \
             --launch-args "-screen-fullscreen 0 -screen-width 1280 -screen-height 720" "${media[@]}"
+
+      - name: BepInEx log tail
+        if: always() && env.MODE != 'wine-compat' && env.BRIDGE_MOD == 'true'
+        run: |
+          f="$CU_GAME_DIR/BepInEx/LogOutput.log"
+          if [ -f "$f" ]; then grep -v -i 'fixme' "$f" | tail -n 60; else echo "no BepInEx log (doorstop did not load?)"; fi
 
       - name: Real game training (bounded)
         if: env.MODE == 'train'

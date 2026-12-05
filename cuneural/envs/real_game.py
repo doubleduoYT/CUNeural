@@ -48,6 +48,9 @@ class GameConfig:
     bindings_verified: bool = False        # owner/agent verified each binding on real captures
     use_wine: bool = False
     wine_prefix: Optional[str] = None      # default: $RUNNER_TEMP or ~/.cache/cuneural/wineprefix
+    # Extra WINEDLLOVERRIDES entries, e.g. "winhttp=n,b" to load a BepInEx doorstop
+    # placed in the runner-local game copy (see mod/CUNeuralBridge).
+    wine_dll_overrides: str = ""
     game_dir: Optional[str] = None         # default: $CU_GAME_DIR
     window_name_regex: Optional[str] = None
     window_exclude_regex: Optional[str] = None
@@ -127,6 +130,8 @@ class RealGameEnv(gym.Env):
         if self.cfg.use_wine:
             default = Path(os.environ.get("RUNNER_TEMP", Path.home() / ".cache" / "cuneural")) / "wineprefix"
             self._prefix = WinePrefix(Path(self.cfg.wine_prefix or default), display=display)
+            if self.cfg.wine_dll_overrides:
+                self._prefix.dll_overrides = f"{self._prefix.dll_overrides};{self.cfg.wine_dll_overrides}"
         self.x = X11Session(display)
         self.input = InputController(self.x)
         self.proc: Optional[GameProcess] = None

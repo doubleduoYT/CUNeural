@@ -32,6 +32,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from cuneural.envs.real_game import GameConfig, RealGameEnv  # noqa: E402
+from cuneural.runtime.bridge import BridgeClient, BridgeError  # noqa: E402
 from cuneural.runtime.ocr import ocr_words  # noqa: E402
 from cuneural.runtime.wine import diagnostics  # noqa: E402
 
@@ -111,6 +112,9 @@ def main():
     ap.add_argument("--hold", type=float, default=0.6, help="seconds to hold each action")
     ap.add_argument("--save-media", default=None, help="directory for PNG frames (private use only)")
     ap.add_argument("--out", default="runs/probe")
+    ap.add_argument("--bridge-port", type=int, default=0,
+                    help="query the CUNeural BepInEx bridge on this port (0 = no bridge)")
+    ap.add_argument("--wine-dll-overrides", default=None, help="extra WINEDLLOVERRIDES, e.g. winhttp=n,b")
     ap.add_argument("--hang-dump-seconds", type=float, default=600.0,
                     help="dump all thread stacks to stderr if still running after this long")
     args = ap.parse_args()
@@ -118,6 +122,8 @@ def main():
     faulthandler.dump_traceback_later(args.hang_dump_seconds, repeat=True)
 
     cfg = GameConfig.load(args.config)
+    if args.wine_dll_overrides:
+        cfg.wine_dll_overrides = args.wine_dll_overrides
     if args.game_exe:
         exe = args.game_exe if args.game_exe.startswith("/") else "{game_dir}/" + args.game_exe
         cfg.launch = [exe] + cfg.launch[1:]
@@ -141,6 +147,19 @@ def main():
         print(f"[{rep['steps'][name]['t']:7.2f}s] {name}: {kw}", flush=True)
 
     env = None
+    bridge = BridgeClient(port=args.bridge_port) if args.bridge_port else None
+
+    def bridge_frame():
+        """Unity Time.frameCount via the bridge, or the error text (never fatal)."""
+        if bridge is None:
+            return None
+        try:
+            r = bridge.call("ping")
+            return {k: r.get(k) for k in ("frame", "time", "focused", "runInBackground", "scene")}
+        except BridgeError as e:
+            bridge.close()
+            return {"error": str(e)[:200]}
+
     try:
         env = RealGameEnv(cfg)
         mark("display", display=env.display, screen=list(cfg.screen))
@@ -153,6 +172,19 @@ def main():
              process_alive=env.proc.alive(), window_manager=env.x.wm_name(),
              active_window_is_game=(active == env.win.id) if active is not None else None)
 
+        if bridge is not None:
+            try:
+                first = bridge.wait(timeout=90)
+                time.sleep(2.0)
+                second = bridge.call("ping")
+                types = bridge.call("types").get("types", [])
+                state = bridge.call("state")
+                mark("bridge", first_ping=first, second_ping=second,
+                     frames_advanced_in_2s=second["frame"] - first["frame"],
+                     scene_types=sorted(types)[:300], state=state.get("objects"))
+            except BridgeError as e:
+                mark("bridge", error=str(e))
+
         if args.observe_seconds > 0:
             timeline, prev, t_obs = [], None, time.time()
             while time.time() - t_obs < args.observe_seconds:
@@ -160,7 +192,7 @@ def main():
                 f = env.x.capture(env.win)
                 timeline.append({"t": round(time.time() - t_obs, 1), **frame_stats(f),
                                  "changed_px_vs_prev": changed(prev, f) if prev is not None else None,
-                                 "words": ocr_words(f)})
+                                 "words": ocr_words(f), "bridge": bridge_frame()})
                 prev = f
                 time.sleep(args.observe_every)
             mark("observe", timeline=timeline)
@@ -185,7 +217,7 @@ def main():
                 g = env.x.capture(env.win)
                 explore.append({"i": i, "words_before": " ".join(w["text"] for w in words)[:400],
                                 "clicked": list(target), "why": why, **frame_stats(g),
-                                "changed_px_after_click": changed(f, g)})
+                                "changed_px_after_click": changed(f, g), "bridge": bridge_frame()})
                 prev = g
             mark("explore_menus", steps=explore, final_words=" ".join(w["text"] for w in ocr_words(prev))[:600])
 
@@ -221,6 +253,12 @@ def main():
                 save_png(c, media / f"action_{name}.png")
         mark("input", actions=responses, held_after=len(env.input.held_keys))
 
+        if bridge is not None:
+            try:
+                mark("bridge_after_input", state=bridge.call("state"))
+            except BridgeError as e:
+                mark("bridge_after_input", error=str(e))
+            bridge.close()
         pid0 = env.proc.pid
         t = time.time()
         env.reset()
