@@ -44,4 +44,5 @@ if [[ -f runs/resume/latest.zip ]]; then resume=(--checkpoint runs/resume/latest
 ffmpeg -nostdin -hide_banner -loglevel error -i runs/vision/capture.avi -c:v libx264 -preset fast -pix_fmt yuv420p runs/vision/play.mp4
 ffmpeg -nostdin -hide_banner -loglevel error -i runs/vision/play.mp4 -vf 'setpts=0.1*PTS' -r 15 -pix_fmt yuv420p runs/vision/timelapse.mp4
 rm runs/vision/capture.avi
+.venv/bin/python scripts/verify_replay.py runs/vision "$RECORD_SECONDS"
 .venv/bin/python scripts/event_clips.py runs/vision

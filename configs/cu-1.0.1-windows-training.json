@@ -1,0 +1,170 @@
+{
+  "backend": "vision",
+  "stage": 0,
+  "seed": 42,
+  "frame_size": 84,
+  "stack": 4,
+  "episode_steps": 1800,
+  "tick_seconds": 0.17,
+  "actions": [
+    {
+      "name": "idle"
+    },
+    {
+      "name": "left",
+      "keys": [
+        "a"
+      ]
+    },
+    {
+      "name": "right",
+      "keys": [
+        "d"
+      ]
+    },
+    {
+      "name": "jump_right",
+      "keys": [
+        "d",
+        "space"
+      ]
+    }
+  ],
+  "vision": {
+    "region": [
+      0,
+      0,
+      1024,
+      768
+    ],
+    "reset_timeout": 120,
+    "reset_routes": [
+      {
+        "when": "warning",
+        "actions": [
+          {
+            "mouse": [
+              0.5004887585532747,
+              0.500651890482399
+            ],
+            "click": "left",
+            "seconds": 0.4
+          }
+        ]
+      },
+      {
+        "when": "intro",
+        "actions": [
+          {
+            "keys": [
+              "Escape"
+            ],
+            "seconds": 0.4
+          }
+        ]
+      },
+      {
+        "when": "title",
+        "actions": [
+          {
+            "mouse": [
+              0.4613880742913001,
+              0.7848761408083442
+            ],
+            "click": "left",
+            "seconds": 0.4
+          }
+        ]
+      },
+      {
+        "when": "course",
+        "actions": [
+          {
+            "mouse": [
+              0.5004887585532747,
+              0.8018252933507171
+            ],
+            "click": "left",
+            "seconds": 0.4
+          }
+        ]
+      }
+    ],
+    "templates": {
+      "warning": {
+        "signature": "0000254a254aad1cad1a899b88090000",
+        "region": [
+          118,
+          330,
+          787,
+          26
+        ],
+        "max_bits": 8
+      },
+      "intro": {
+        "signature": "8860a9e4cda08d2830603a6039600010",
+        "region": [
+          402,
+          141,
+          222,
+          47
+        ],
+        "max_bits": 8
+      },
+      "title": {
+        "signature": "60612894360d294432001cacda889a50",
+        "region": [
+          707,
+          665,
+          317,
+          101
+        ],
+        "max_bits": 14
+      },
+      "course": {
+        "signature": "000055005500c514c90a491200600040",
+        "region": [
+          302,
+          116,
+          417,
+          34
+        ],
+        "max_bits": 8
+      },
+      "playing": {
+        "signature": "000108611ad1331918e10f0101010001",
+        "region": [
+          2,
+          695,
+          63,
+          66
+        ],
+        "max_bits": 8
+      }
+    },
+    "allow_unverified_death": true,
+    "max_lost_frames": 45
+  },
+  "reward": {
+    "step": -0.001,
+    "death": -2.0,
+    "progress": 0.0,
+    "goal": 3.0,
+    "injury": -0.5
+  },
+  "ppo": {
+    "learning_rate": 0.0003,
+    "batch_size": 32,
+    "n_steps": 64,
+    "gamma": 0.99,
+    "gae_lambda": 0.95,
+    "clip_range": 0.2,
+    "ent_coef": 0.01,
+    "vf_coef": 0.5,
+    "net_arch": [
+      64,
+      64
+    ],
+    "n_envs": 1
+  }
+}

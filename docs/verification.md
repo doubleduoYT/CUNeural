@@ -41,3 +41,9 @@ CPU 학습은 3,714스텝 샘플에서 약 85.6스텝/초였습니다. 모의 �
 - Windows에서 Esc로 도입부를 건너뛰어 v1.0.1 타이틀 화면까지 확인했습니다. 화면에 언어 파일 버전 경고가 표시됐고, 이어서 두 번 클릭하고 Esc를 눌러도 플레이 메뉴가 나타나지 않았습니다. 원본 ZIP의 영어 언어 파일에는 v1.0.2가, 한국어 파일에는 v1.0.1이 기록돼 있습니다. [타이틀 진입 및 입력 확인](https://github.com/doubleduoYT/CUNeural/actions/runs/47554155735)
 
 - 16:9 창 실행 옵션으로 재시도했습니다. 게임이 1024×768 전체화면으로 돌아왔고 같은 언어 경고가 표시됐습니다. 수집한 Windows 로그에서 예외 이름은 감지되지 않았습니다. [화면 모드 비교](https://github.com/doubleduoYT/CUNeural/actions/runs/47554401118)
+
+## Windows 기본 훈련 캘리브레이션
+
+타이틀은 사물 클릭 방식입니다. 안내의 언어 경고가 보이는 상태에서 장치를 클릭해 원본 게임의 훈련 구역을 생성했고, `Basic Training` 선택 화면에서 `Start`를 눌러 캐릭터와 HUD가 보이는 훈련실에 들어갔습니다. [장치 입력](https://github.com/doubleduoYT/CUNeural/actions/runs/47554957218) · [훈련실 캡처](https://github.com/doubleduoYT/CUNeural/actions/runs/47555367906) · [메뉴 안내](https://allthings.how/casualties-unknown-beginners-guide/)
+
+Windows 기본 보정은 1024×768 화면의 시작 안내, 도입부, 타이틀, 훈련 선택, 플레이 HUD를 짧은 시각 해시로 판별합니다. 메뉴 진입은 환경 초기화가 처리합니다. 플레이 중의 좌우 이동, 대기, 오른쪽 점프는 정책이 직접 선택합니다. 현재 단계에서 사망 판단과 목표별 보상은 보정하지 않았습니다.

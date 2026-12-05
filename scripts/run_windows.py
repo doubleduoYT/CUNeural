@@ -110,8 +110,14 @@ def main():
                 print(json.dumps(diagnostics), flush=True)
                 (out / "calibration.json").write_text(json.dumps(diagnostics, indent=2))
             return
+        profile = Path("private/profile/vision.json")
+        if not profile.is_file():
+            if profile.parent.exists():
+                raise FileNotFoundError("Profile ZIP must contain vision.json at its root.")
+            profile = Path("configs/cu-1.0.1-windows-training.json")
+
         base = (
-            sys.executable, "-m", "cuneural.cli", "{command}", "--config", "private/profile/vision.json",
+            sys.executable, "-m", "cuneural.cli", "{command}", "--config", str(profile),
             "--out", str(out), "--model", model,
         )
 
@@ -139,6 +145,7 @@ def main():
         ffmpeg = ("ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error")
         run(*ffmpeg, "-i", str(out / "capture.avi"), "-c:v", "libx264", "-pix_fmt", "yuv420p", str(out / "play.mp4"))
         run(*ffmpeg, "-i", str(out / "play.mp4"), "-vf", "setpts=0.1*PTS", "-r", "15", str(out / "timelapse.mp4"))
+        run(sys.executable, "scripts/verify_replay.py", str(out), str(duration))
         run(sys.executable, "scripts/event_clips.py", str(out))
     finally:
         if process.poll() is None:

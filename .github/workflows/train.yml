@@ -188,7 +188,12 @@ jobs:
           python scripts/prepare_game.py --id-env GAME_DRIVE_ID --sha-env GAME_SHA256 --target private/game
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if ($env:MODE -eq 'vision-windows') {
-            python scripts/prepare_game.py --id-env PROFILE_DRIVE_ID --sha-env PROFILE_SHA256 --target private/profile
+            if ($env:PROFILE_DRIVE_ID -or $env:PROFILE_SHA256) {
+              python scripts/prepare_game.py --id-env PROFILE_DRIVE_ID --sha-env PROFILE_SHA256 --target private/profile
+              if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            } elseif ($env:GAME_SHA256 -ne '06864e335eed2cf8dc7faa7eee577297303b800f1e2b51e54bdfe1891744b431') {
+              throw 'A custom game archive requires a calibrated Vision profile.'
+            }
           }
       - name: Ensure FFmpeg is available
         if: inputs.mode == 'vision-windows'

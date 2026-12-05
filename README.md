@@ -24,7 +24,7 @@ Casualties: Unknown용 화면 기반 강화학습 프로젝트입니다. Gymnasi
 | `DRIVE_SERVICE_ACCOUNT_JSON` | 비공개 파일을 내려받을 때만 필요합니다. 해당 서비스 계정에 파일 읽기 권한을 부여합니다. |
 | `GAME_SHA256` | 다른 빌드를 쓸 때 등록합니다. 기본 해시는 검증한 v1.0.1 ZIP의 값입니다. |
 | `GAME_EXE`, `GAME_WINDOW` | 다른 빌드에서 실행 파일 경로나 창 제목이 달라질 때 등록합니다. |
-| `PROFILE_DRIVE_ID`, `PROFILE_SHA256` | Vision 실행에 사용할 보정 ZIP의 파일 ID와 SHA-256입니다. |
+| `PROFILE_DRIVE_ID`, `PROFILE_SHA256` | 다른 빌드나 보정 프로필을 사용할 때 지정합니다. 검증한 v1.0.1 ZIP의 `vision-windows`는 내장 기본 훈련 프로필을 사용할 수 있습니다. |
 
 ZIP은 임시 작업 공간에 저장하고 해시 및 압축 항목 CRC를 확인한 후 풀립니다. 게임 및 보정 ZIP, 자격 증명, 원본 바이너리는 Artifacts 업로드 경로에서 제외됩니다.
 
