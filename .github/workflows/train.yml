@@ -19,6 +19,10 @@ on:
       record_seconds:
         type: number
         default: 300
+      korean_locale_probe:
+        description: Try a Korean Windows user locale during calibration
+        type: boolean
+        default: false
       widescreen_probe:
         description: Use a 16:9 game window in Windows calibration
         type: boolean
@@ -186,6 +190,19 @@ jobs:
           if ($env:MODE -eq 'vision-windows') {
             python scripts/prepare_game.py --id-env PROFILE_DRIVE_ID --sha-env PROFILE_SHA256 --target private/profile
           }
+      - name: Ensure FFmpeg is available
+        if: inputs.mode == 'vision-windows'
+        run: |
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg -y --no-progress
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+      - name: Select Korean user locale
+        if: inputs.mode == 'calibrate-windows' && inputs.korean_locale_probe
+        run: |
+          Set-WinUserLanguageList -LanguageList ko-KR -Force
+          Set-Culture ko-KR
+          Get-Culture | Select-Object -ExpandProperty Name
       - name: Start game on Windows
         env:
           GAME_EXE: ${{ secrets.GAME_EXE }}
