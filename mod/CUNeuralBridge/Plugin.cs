@@ -19,6 +19,7 @@ using System.Reflection;
 using System.Text;
 using System.Threading;
 using BepInEx;
+using HarmonyLib;
 using UnityEngine;
 
 namespace CUNeural.Bridge
@@ -45,6 +46,9 @@ namespace CUNeural.Bridge
             var w = Environment.GetEnvironmentVariable("CUNEURAL_WATCH");
             if (!string.IsNullOrEmpty(w)) _watch = w.Split(',');
             ResolveTypes();
+            _mainThreadId = Thread.CurrentThread.ManagedThreadId;
+            var trace = Environment.GetEnvironmentVariable("CUNEURAL_TRACE");
+            if (!string.IsNullOrEmpty(trace) && trace != "off") InstallTrace(trace);
             _running = true;
             _server = new Thread(Serve) { IsBackground = true, Name = "CUNeuralBridge" };
             _server.Start();
@@ -65,6 +69,94 @@ namespace CUNeural.Bridge
         }
 
         void OnDestroy() { _running = false; }
+
+        // ---- stall tracer (diagnostics only; enabled with CUNEURAL_TRACE=lifecycle|all) ----------
+        // Records which game methods the main thread has entered but not exited. A watchdog
+        // thread logs that stack when Update() stops ticking. Output goes to the BepInEx log,
+        // which CI keeps private (encrypted), because it names game methods.
+        static int _mainThreadId;
+        static readonly MethodBase[] _stack = new MethodBase[512];
+        static volatile int _depth;
+        static long _enters;
+        static volatile int _ticks;
+        Thread _watchdog;
+
+        static readonly HashSet<string> Lifecycle = new HashSet<string> {
+            "Awake", "Start", "OnEnable", "Update", "LateUpdate", "FixedUpdate", "MoveNext" };
+
+        void InstallTrace(string mode)
+        {
+            var harmony = new Harmony("org.cuneural.bridge.trace");
+            var pre = new HarmonyMethod(typeof(Plugin).GetMethod("TraceEnter", BindingFlags.Static | BindingFlags.NonPublic));
+            var fin = new HarmonyMethod(typeof(Plugin).GetMethod("TraceExit", BindingFlags.Static | BindingFlags.NonPublic));
+            int ok = 0, failed = 0;
+            const BindingFlags F = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                if (asm.GetName().Name != "Assembly-CSharp") continue;
+                Type[] types;
+                try { types = asm.GetTypes(); } catch (ReflectionTypeLoadException e) { types = e.Types; }
+                foreach (var t in types)
+                {
+                    if (t == null || t.IsInterface || t.ContainsGenericParameters) continue;
+                    foreach (var m in t.GetMethods(F))
+                    {
+                        if (m.IsAbstract || m.ContainsGenericParameters || m.GetMethodBody() == null) continue;
+                        if (m.IsSpecialName) continue;  // property accessors / operators: hot and tiny
+                        if (mode == "lifecycle" && !Lifecycle.Contains(m.Name)) continue;
+                        try { harmony.Patch(m, prefix: pre, finalizer: fin); ok++; }
+                        catch { failed++; }
+                    }
+                }
+            }
+            Logger.LogInfo("trace installed: mode=" + mode + " patched=" + ok + " failed=" + failed);
+            _watchdog = new Thread(Watchdog) { IsBackground = true, Name = "CUNeuralWatchdog" };
+            _watchdog.Start();
+        }
+
+        static void TraceEnter(MethodBase __originalMethod)
+        {
+            if (Thread.CurrentThread.ManagedThreadId != _mainThreadId) return;
+            int d = _depth;
+            if (d < _stack.Length) _stack[d] = __originalMethod;
+            _depth = d + 1;
+            Interlocked.Increment(ref _enters);
+        }
+
+        static Exception TraceExit(Exception __exception)
+        {
+            if (Thread.CurrentThread.ManagedThreadId == _mainThreadId && _depth > 0) _depth--;
+            return __exception;
+        }
+
+        void Watchdog()
+        {
+            int lastTicks = -1, stalledFor = 0, reports = 0;
+            long lastEnters = 0;
+            while (_running && reports < 8)
+            {
+                Thread.Sleep(3000);
+                int t = _ticks;
+                long e = Interlocked.Read(ref _enters);
+                if (t == lastTicks) stalledFor += 3; else stalledFor = 0;
+                if (stalledFor >= 9 && stalledFor % 30 == 9)
+                {
+                    reports++;
+                    var sb = new StringBuilder();
+                    int d = _depth;
+                    sb.Append("STALL update_ticks=").Append(t).Append(" stalled_s=").Append(stalledFor)
+                      .Append(" depth=").Append(d).Append(" enters_delta_3s=").Append(e - lastEnters).Append(" stack:");
+                    for (int i = 0; i < Math.Min(d, _stack.Length); i++)
+                    {
+                        var m = _stack[i];
+                        sb.Append(" > ").Append(m == null ? "?" : m.DeclaringType.FullName + "." + m.Name);
+                    }
+                    Logger.LogWarning(sb.ToString());
+                }
+                lastTicks = t;
+                lastEnters = e;
+            }
+        }
 
         // ---- network thread -------------------------------------------------
         void Serve()
@@ -111,6 +203,7 @@ namespace CUNeural.Bridge
 
         void Update()
         {
+            _ticks++;
             // Heartbeat in the BepInEx log: proves the Unity loop runs even if TCP does not.
             if (_beats < 60 && Time.realtimeSinceStartup >= _nextBeat)
             {
