@@ -101,3 +101,19 @@ Base: `ccr-130dba28-ccn6uv` @ `b1438cf`. Codex's unpublished work is untouched; 
 - No game files: the real game has not been launched. The owner must set `CU_GAME_URL` (docs/runtime/game-files.md).
 - Unity flags, exe name, window title, bindings and HUD crop in `cu_template.json` are guesses marked UNVERIFIED.
 - No verified death/reset-to-new-run detection; real episodes only truncate.
+
+### GitHub Actions evidence (branch `claude/runtime-probe`)
+- Workflows only run once on a branch push that touches the workflow file. `workflow_dispatch` returns 404 until the workflow exists on the default branch, and the default branch (`main`) does not exist yet.
+- `tests` run 47544795898: success (unit + Xvfb runtime tests, ffmpeg/Xvfb required).
+- `train-mock` run 47541389616 (30,720 steps, 71 s of training):
+  - Artifacts uploaded: videos 297 KB, model 27.8 MB, metrics 85 KB.
+  - **PPO did not reproduce the local result.** The reloaded checkpoint ended 10/10 eval episodes by stagnation (mean return 0.49). The random baseline reached the goal 3/10. Locally (py3.13), 5/5 reached the goal.
+  - Single-seed mock results are therefore not reliable. Next step: multi-seed evaluation.
+- `real-game` wine-compat run 47544795959 on **ubuntu-26.04 / Wine 10.0 / llvmpipe (Mesa 26.2, OpenGL 4.6 core)**:
+  - notepad launched in 1.76 s; restart took 1.84 s; Wine prefix boot 10.7 s.
+  - Runtime tests incl. Wine: 12 passed. 8 typed chars changed 266 px.
+  - The probe heuristic (floor of 200 px) does not mark a single typed character as "responded" (38 px). That floor is tuned for game scenes, not text.
+- Failed earlier runs and their causes:
+  - Unquoted `:` in YAML.
+  - `/usr/lib/wine/` no longer exists on Wine 10.
+  - A recursive glob over `/usr/lib` hung the runner for 27 min (run 47541859101, which I cancelled). Fixed with fixed candidate paths, per-step `timeout-minutes` and `faulthandler` hang dumps.
