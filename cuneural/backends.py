@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 import time
+from collections import Counter
 from pathlib import Path
 
 import cv2
@@ -173,11 +174,14 @@ class Vision:
 
     def reset(self, rng):
         deadline = time.monotonic() + self.settings.get("reset_timeout", 45)
-        fired = set()
+        attempts = Counter()
+        retry_after = {}
+        seen = set()
         routes = self.settings["reset_routes"]
         while time.monotonic() < deadline:
             frame = self.frame()
             state = self.detect(frame)
+            seen.update(name for name, matched in state.items() if matched)
             blocked = any(state.get(key) for key in ("death", "goal", "menu"))
             blocked |= any(state[route["when"]] for route in routes)
             if state["playing"] and not blocked:
@@ -189,13 +193,15 @@ class Vision:
                 return frame, {"detected": state}
             for route in routes:
                 trigger = route["when"]
-                if state[trigger] and trigger not in fired:
+                if (state[trigger] and attempts[trigger] < route.get("attempts", 1)
+                        and time.monotonic() >= retry_after.get(trigger, 0)):
+                    attempts[trigger] += 1
                     for action in route["actions"]:
                         self.input(action)
-                    fired.add(trigger)
+                    retry_after[trigger] = time.monotonic() + 5
                     break
             time.sleep(0.2)
-        raise RuntimeError("Gameplay template never matched. Check game focus, menus, display size, and profile.")
+        raise RuntimeError(f"Gameplay template never matched. Detected states: {sorted(seen)}, reset attempts: {dict(attempts)}.")
 
     def step(self, action):
         self.input(action)

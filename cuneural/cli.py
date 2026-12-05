@@ -166,12 +166,13 @@ def video_writer(folder, env):
     writer = cv2.VideoWriter(str(folder / "capture.avi"), cv2.VideoWriter_fourcc(*"MJPG"), fps, size)
     if not writer.isOpened():
         raise RuntimeError("Could not create replay.")
-    return Replay(writer, fps)
+    return Replay(writer, fps, folder / "replay_actions.jsonl")
 
 
 class Replay:
-    def __init__(self, writer, fps):
+    def __init__(self, writer, fps, actions_path):
         self.writer = writer
+        self.actions = actions_path.open("w", encoding="utf-8")
         self.fps = fps
         self.start = time.monotonic()
         self.count = 0
@@ -186,10 +187,19 @@ class Replay:
             self.count += 1
         self.last = frame
 
+    def log_action(self, action, probability, reward, components, detected):
+        row = {
+            "seconds": round(time.monotonic() - self.start, 4),
+            "action": action, "probabilities": [float(value) for value in probability],
+            "reward": reward, "reward_components": components, "detected": detected,
+        }
+        self.actions.write(json.dumps(row) + "\n")
+
     def release(self):
         if self.last is not None:
             self.write(self.last)
         self.writer.release()
+        self.actions.close()
 
 
 def action_probabilities(agent, observation, state, first):
@@ -249,6 +259,7 @@ def run_episode(env, agent, seed, writer=None, until=None, model_label="random")
             for index, line in enumerate(lines):
                 cv2.putText(frame, line, (4, y + 20 * index), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (245, 245, 245), 1)
             writer.write(frame)
+            writer.log_action(info["action"], probabilities, reward, info["reward_components"], info.get("detected"))
             now = time.monotonic()
             if now - writer.last_log >= 5:
                 writer.last_log = now
