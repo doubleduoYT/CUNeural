@@ -128,3 +128,31 @@ Base: `ccr-130dba28-ccn6uv` @ `b1438cf`. Codex's unpublished work is untouched; 
   - PPO argmax: 1 / 1 / 0
   - PPO sampled: 1 / 1 / 1
 - `train-mock` now runs the sweep (`seeds` input, max 5).
+
+### Real game on the runner and bridge mod (2026-12-05)
+- The owner set `CU_GAME_URL`.
+- **Launch works**:
+  - Window `CasualtiesUnknown` at 1280x720 appears in 11–13 s; restart takes 11.4 s.
+  - Unity is 2022.3.62f3 with the Mono backend.
+  - The default renderer (D3D11 via wined3d) works; `-force-glcore` fails in InitializeEngineGraphics.
+- **Input does not work yet.**
+  - The first screen is the content warning.
+  - XTEST keys and clicks change 0 px, with or without openbox.
+  - Run 47551617696 confirms openbox reports the game as the active window, so focus is not the cause.
+- **Decision: a minimal BepInEx 5 bridge** (`mod/CUNeuralBridge`). The owner asked me to decide. ChatGPT supports it within constraints (#1, 7442906022).
+  - Screen pixels stay the policy observation; a pure-screen baseline is kept.
+  - Verified internal state may supply reward, reset and termination later. Those runs must be declared as assisted training.
+- **v0.1 is a read-only diagnostic.**
+  - It sets `runInBackground`.
+  - Commands: `ping` (frameCount, focus), `state` (reflection over watched types), `types`.
+  - BepInEx 5.4.23.2 is pinned by sha256 and installed into the runner-local game copy only.
+  - The plugin is compiled with `mcs` against that copy's `Managed/*.dll`.
+- **Public safety.** The probe defaults to `--redact` in CI:
+  - Logs and reports get counts and frame numbers only.
+  - Raw details go to `runs/.../private/raw.json`, which is never uploaded.
+  - Recon prints counts only.
+  - Owner opt-in: `publish_raw_diagnostics`.
+- **Split agreed in #1:**
+  - Claude: Unity side, runtime and workflow.
+  - Codex: protocol v1 Python client and synthetic bridge mock tests.
+  - ChatGPT: review.
