@@ -208,26 +208,39 @@ def main():
             trial(f"jump_hold_0.4_{i}", ["space"], 0.4)
             time.sleep(0.6)
         trial("jump_tap_0.15", ["space"], 0.15)
-        # 4) wall climb: walk to the nearest wall side, then repeated jump while pushing into it
-        t = gs().get("terrain") or {}
-        rows = t.get("near") or []
-        mid = len(rows) // 2
+        # 4) wall climb: walk (in 0.5 s chunks) until horizontal motion stalls = wall contact,
+        #    then repeated jumps while pushing into it. Compared against the open-floor rise.
+        def walk_to_wall(key, chunks=16):
+            for i in range(chunks):
+                xa = gs().get("pos_x") or 0
+                hold([key], 0.5)
+                time.sleep(0.2)
+                xb = gs().get("pos_x") or 0
+                if abs(xb - xa) < 0.15:
+                    return i + 1
+            return None
         wall = None
-        if rows:
-            row = rows[mid]
-            right = next((i for i in range(mid + 1, len(row)) if row[i] == "#"), None)
-            left = next((mid - i for i in range(1, mid + 1) if row[mid - i] == "#"), None)
-            if right is not None and (left is None or right - mid <= mid - left):
-                wall = "d"
-            elif left is not None:
-                wall = "a"
-        mark("wall_side", wall=wall)
+        for key in ("d", "a"):
+            n = walk_to_wall(key)
+            mark("walk_to_wall", key=key, chunks=n)
+            if n:
+                wall = key
+                break
         if wall:
-            trial("walk_to_wall", [wall], 2.0)
+            other = "a" if wall == "d" else "d"
             y0 = gs().get("pos_y") or 0
             for i in range(4):
                 trial(f"wall_climb_{i}", [wall, "space"], 0.8)
             mark("wall_climb_total", rise=round((gs().get("pos_y") or 0) - y0, 2))
+            # wall jump attempt: jump while pressing into the wall, then switch to the opposite key
+            for i in range(3):
+                gs()   # resets the since_last counters
+                hold([wall, "space"], 0.3)
+                hold([other, "space"], 0.4)
+                time.sleep(0.6)
+                since = gs().get("since_last") or {}
+                mark(f"wall_jump_kick_{i}", max_rise=since.get("max_rise"), max_drop=since.get("max_drop"))
+                hold([wall], 0.8)
         shot("end")
         raw["end"] = {"state": gs(), "body": body()}
         rep["ok"] = True
