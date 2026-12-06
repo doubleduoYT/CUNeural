@@ -133,6 +133,9 @@ def run_arm(algo, train_seed, args, config, out, device, eval_seeds):
                                                                             "evals": [], "wall": 0.0}
     if state.get("done") and algo != "random" and state["steps"] < args.steps:
         state["done"] = False          # a larger budget continues a finished arm
+    if state.get("done") and algo == "random" and args.curriculum and \
+            len(state.get("final_all_levels") or {}) < MAX_LEVEL - args.start_level + 1:
+        state.update(done=False, evals=[], final_all_levels={})   # new levels were added: re-evaluate all
     if state.get("done"):
         return state
     if algo == "random":
