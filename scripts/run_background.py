@@ -416,7 +416,7 @@ def main():
             focused_before = head.get("focused")
             emit(event="phase", phase="virtual_input_probe", move=move, attempt=attempt)
             start_frame = head.get("frame")
-            _, result = ch.action(move, 0, .5, .5, 2.5)
+            _, result = ch.action(move, 0, .5, .5, 1.0 if args.structured_survival else 2.5)
             after, head = state()
             dx = after["pos_x"] - before["pos_x"]
             advanced = result["frame"] > previous_frame
@@ -465,6 +465,7 @@ def main():
                 grounded=latest.get("grounded"),limbs=latest.get("limbs"),
                 terrain=latest.get("terrain"),moodles=None,items=None,
                 stamina_fraction=stamina.fraction(latest),rest_latched=stamina.resting,
+                exertion_proxy=stamina.exertion_proxy(latest),
                 observed_effort=terrain_memory.export_effort())
             try:
                 tmp=run/"state_latest.tmp"
@@ -619,7 +620,7 @@ def main():
                     feedback=stamina.feedback(prior,after,d,removed,was_trapped)
                     shaping["stamina"]=feedback
                     after["terrain_removed_delta"]=feedback["mining_credit"]
-                    emit(event="survival_progress",**feedback)
+                    emit(event="survival_progress",exertion_proxy=stamina.exertion_proxy(after),**feedback)
                     local_snapshot()
                 emit(event="terrain_progress", depth_reward=shaping["depth"], escape_reward=shaping["escape"], **details)
             last_frame = result["frame"]
