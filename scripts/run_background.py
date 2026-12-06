@@ -162,7 +162,7 @@ def main():
     from cuneural.bridge import BridgeClient
     from cuneural.survival_env import SurvivalEnv
     from cuneural.depth_frontier import DepthFrontier
-    from cuneural.terrain_memory import TerrainMemory, material_map
+    from cuneural.terrain_memory import TerrainMemory, material_map, local_mining_candidates
     from gymnasium import spaces
     from scripts.run_survival import load_config, make_model
     from stable_baselines3.common.callbacks import BaseCallback
@@ -415,6 +415,13 @@ def main():
                     offsets = np.concatenate(([0],np.cumsum(sizes)))
                     cells = self.action_cfg.aim_grid ** 2
                     mask[offsets[3]+1+cells:offsets[4]] = False
+                    candidates = local_mining_candidates(latest, self.action_cfg,
+                        terrain_memory.effort, {k:len(v) for k,v in terrain_memory.effort_samples.items()},
+                        trapped=terrain_memory.trap is not None)
+                    if candidates:
+                        mask[offsets[3]+1:offsets[3]+1+cells] = False
+                        for index in candidates:
+                            mask[offsets[3]+index] = True
                     for index, action in enumerate(self.action_cfg.mouse_actions):
                         if action not in ("none","left_hold","left_click"):
                             mask[offsets[4]+index] = False
