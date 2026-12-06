@@ -1,6 +1,8 @@
 # Windows PC에서 장시간 탐사 학습
 
-원본 C:U v1.0.1의 Windows x64 실행 파일과 Python 3.11 64비트가 필요합니다. 배포 ZIP의 루트에서 PowerShell을 열고 아래 명령을 실행하세요. 게임 실행 파일 경로는 PC에 압축을 푼 위치에 맞춰 바꿉니다.
+원본 C:U v1.0.1의 Windows x64 실행 파일과 Python 3.11 64비트가 필요합니다. 배포 ZIP을 전부 압축 해제한 다음 `Start-CUNeural.cmd`를 더블클릭하고 `CasualtiesUnknown.exe`를 선택하세요. 실행기가 필요한 Python 패키지를 설치하고 8시간 학습을 시작합니다. 다음 실행에서는 저장된 게임 경로와 체크포인트를 사용합니다.
+
+실행 시간이나 경로를 직접 지정하려면 배포 폴더에서 PowerShell을 열고 아래 명령을 사용합니다. 게임 경로는 PC에 맞게 바꾸세요.
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup_windows.ps1
@@ -11,7 +13,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup_windows.ps1
 
 게임은 1024×768 기본 보정과 활성 게임 창을 사용합니다. 학습 중에는 게임 창을 활성 상태로 유지하고 화면 잠금이나 절전을 피하세요. 화면을 인식하지 못하면 게임을 기본 모니터에서 1024×768 전체화면으로 맞춰 주세요. 자동 입력이 필요한 모드이므로 같은 PC에서 동시에 다른 작업을 하기는 어렵습니다. 게임이 이미 열려 있으면 닫고 시작하세요.
 
-Windows 계정에 C:U 데이터가 이미 있다면 별도 Windows 계정에서 학습할 수 있습니다. 기존 계정을 사용하려면 처음 실행에만 `--allow-existing-profile`을 추가하세요. 실행기가 해당 계정의 C:U LocalLow 폴더와 게임 설정 레지스트리를 출력 폴더에 백업한 뒤 같은 게임 프로필에서 새 탐사를 시작합니다. 기존 탐사 저장 상태는 게임의 새 탐사 처리에 따라 달라질 수 있습니다.
+Windows 계정에 C:U 데이터가 이미 있다면 별도 Windows 계정에서 학습할 수 있습니다. 더블클릭 실행에서 기존 계정의 백업을 허용하라는 창이 표시되면 내용을 확인하고 결정할 수 있습니다. 명령줄에서 기존 계정을 사용하려면 처음 실행에만 `--allow-existing-profile`을 추가하세요. 실행기가 해당 계정의 C:U LocalLow 폴더와 게임 설정 레지스트리를 출력 폴더에 백업한 뒤 같은 게임 프로필에서 새 탐사를 시작합니다. 기존 탐사 저장 상태는 게임의 새 탐사 처리에 따라 달라질 수 있습니다.
 
 중단하려면 PowerShell에서 Ctrl+C를 누르세요. 출력 폴더의 마지막 체크포인트가 남습니다. 재개할 때는 같은 `--out` 폴더를 사용하고 첫 실행의 `--checkpoint`는 생략할 수 있습니다. `--hours`는 실행을 시작할 때마다 새로 적용됩니다. 짧게 확인할 때는 `--max-steps 64 --chunk-steps 64`를 붙일 수 있습니다. 스텝 옵션은 64의 배수입니다.
 
@@ -20,3 +22,5 @@ Windows 계정에 C:U 데이터가 이미 있다면 별도 Windows 계정에서 
 - `tb/`은 TensorBoard 로그입니다. `..venvScripts	ensorboard.exe --logdir runs/local-exploration/tb`로 볼 수 있습니다.
 
 GitHub에서 소스만 내려받은 경우 기존 학습 아티팩트의 `latest.zip`와 `latest.json`을 같은 폴더에 추출하고, 해당 ZIP을 `--checkpoint`에 전달합니다. [Stage 1 실제 게임 체크포인트](https://github.com/doubleduoYT/CUNeural/actions/runs/47601499644/artifacts/15967512818)
+
+게임 위치를 바꾸려면 `powershell -NoProfile -STA -ExecutionPolicy Bypass -File .\scripts\start_windows.ps1 -ChooseGame`을 실행하세요.

@@ -11,6 +11,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$interactive = $PSBoundParameters.Count -eq 0 -or $ChooseGame
 Push-Location (Split-Path -Parent $PSScriptRoot)
 try {
     if ($Hours -le 0 -or $MaxSteps -lt 0) { throw 'Supply a positive duration and a nonnegative step limit.' }
@@ -36,6 +37,26 @@ try {
     if (-not ((Test-Path -LiteralPath (Join-Path $Out 'latest.zip') -PathType Leaf) -or
               (Test-Path -LiteralPath $Checkpoint -PathType Leaf))) {
         throw 'The starter checkpoint is missing. Extract the whole Windows training package first.'
+    }
+
+    if ($interactive -and -not $AllowExistingProfile) {
+        $profilePath = Join-Path $env:USERPROFILE 'AppData\LocalLow\Orsoniks\CasualtiesUnknown'
+        $marker = Join-Path $Out 'game_profile.json'
+        $knownProfile = if (Test-Path -LiteralPath $marker -PathType Leaf) {
+            Get-Content -LiteralPath $marker -Raw | ConvertFrom-Json
+        }
+        if ($knownProfile -ne $profilePath -and ((Test-Path -LiteralPath $profilePath) -or
+            (Test-Path -LiteralPath 'HKCU:\Software\Orsoniks\CasualtiesUnknown'))) {
+            Add-Type -AssemblyName System.Windows.Forms
+            $answer = [System.Windows.Forms.MessageBox]::Show(
+                'This Windows account has C:U save data. Training starts new expeditions and can change this data. Back up the profile and continue?',
+                'CUNeural game profile',
+                [System.Windows.Forms.MessageBoxButtons]::YesNo,
+                [System.Windows.Forms.MessageBoxIcon]::Warning,
+                [System.Windows.Forms.MessageBoxDefaultButton]::Button2)
+            if ($answer -ne [System.Windows.Forms.DialogResult]::Yes) { return }
+            $AllowExistingProfile = $true
+        }
     }
 
     $python = '.\.venv\Scripts\python.exe'
