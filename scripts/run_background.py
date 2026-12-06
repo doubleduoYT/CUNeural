@@ -21,7 +21,7 @@ def emit(**kw):
 
 
 def readiness(response):
-    """Movement-only mode does not need screen-coordinate calibration."""
+    """Readiness for game-local control; world aiming is resolved in Unity."""
     if not isinstance(response, dict) or not isinstance(response.get("state"), dict):
         return "bridge state missing"
     s = response["state"]
@@ -73,8 +73,8 @@ class Channel:
                 frame = cv2.imread(str(image))
                 if frame is None or min(frame.shape[:2]) < 84:
                     raise RuntimeError("In-game screenshot missing or too small.")
-                # No absolute aim/click actions are enabled here. Preserve aspect
-                # ratio and normalize to the existing pixel-observation pipeline.
+                # World aiming is resolved inside Unity; capture resizing does not
+                # change virtual input coordinates.
                 h, w = frame.shape[:2]
                 data["capture_size"] = [w, h]
                 if (w, h) != (1024, 768):
@@ -102,6 +102,40 @@ class Channel:
         k = {"none": 0, "left": 1, "right": 2}[move]
         return self.call(f"step {k} {mouse} {x:.6f} {y:.6f} {ms}")
 
+    def extended_action(self, decoded, seconds):
+        moves = {"none": 0, "left": 1, "right": 2}
+        buttons = {"none": 0, "left_hold": 1, "left_click": 2, "right_hold": 3, "right_click": 4}
+        keys = {None: 0, "tab": 4, "r": 5, "c": 6}
+        ms = round(seconds * 1000)
+        if not 50 <= ms <= 3000:
+            raise ValueError("Virtual action lease outside 50..3000ms")
+        if decoded.aim is not None or decoded.mouse != "none":
+            ax, ay = decoded.aim or (0., 0.)
+            # Original calibrated grid represents approximately +/-3 blocks.
+            # Reproject a fixed world target in the plugin on each input read.
+            x, y = ax * 1024 / 7.75, -ay * 768 / 7.75
+            if not all(math.isfinite(v) and -4 <= v <= 4 for v in (x, y)):
+                raise ValueError("World aim offset outside +/-4 blocks")
+            aim = 1
+        else:
+            x, y, aim = .5, .5, 0
+        return self.call(f"step2 {moves[decoded.move]} {int(decoded.jump)} {buttons[decoded.mouse]} {keys[decoded.key]} {aim} {x:.6f} {y:.6f} {ms}")
+
+
+def mining_evidence(before, after, decoded, result):
+    """Conservative mining reward proxy, not a claim of learned mining."""
+    if decoded.mouse not in ("left_hold", "left_click") or not result.get("mouse_reads") or not result.get("cursor_reads"):
+        return 0
+    a, b = before.get("terrain") or {}, after.get("terrain") or {}
+    prev, curr = a.get("removed_total"), b.get("removed_total")
+    old_damage, new_damage = a.get("damage_calls_total"), b.get("damage_calls_total")
+    removed = (after.get("since_last") or {}).get("blocks_removed")
+    if not all(type(v) is int for v in (prev, curr, old_damage, new_damage, removed)):
+        return 0
+    if new_damage <= old_damage or not 0 < curr-prev == removed <= 30:
+        return 0
+    return removed
+
 
 def main():
     if sys.platform != "win32":
@@ -116,6 +150,7 @@ def main():
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--virtual-focus", action="store_true", help="Opt in to game-input-local focus emulation; real focus measurement unchanged")
+    parser.add_argument("--all-actions", action="store_true", help="Experimental: expose all existing movement, jump, aim, mouse and UI action heads")
     parser.add_argument("--train", action="store_true", help="Train only after background movement probe passes")
     parser.add_argument("--steps", type=int, default=256)
     parser.add_argument("--seconds", type=int, default=900)
@@ -143,6 +178,14 @@ def main():
     cfg["actions"]["verified_jump"] = False
     cfg["actions"]["verified_keys"] = []
     cfg["reward"]["verified"] = ["pos_x", "pos_y"]
+    if args.all_actions:
+        cfg["actions"]["verified_moves"] = ["none", "left", "right"]
+        cfg["actions"]["verified_jump"] = True
+        cfg["actions"]["verified_mouse"] = ["none", "left_click", "left_hold", "right_click", "right_hold"]
+        cfg["actions"]["aim_enabled"] = True
+        cfg["actions"]["verified_keys"] = [k for k in cfg["actions"].get("keys", []) if k in ("tab", "r", "c")]
+        cfg["reward"]["verified"].append("terrain_removed")
+        emit(event="experimental_actions", message="All existing action heads exposed; effects other than movement remain unverified. Mining reward uses conservative block-removal evidence.")
     cfg["episode_steps"] = max(600, args.steps + 512)
     port = cfg.get("bridge_port", 47800)
     with socket.socket() as sock:
@@ -205,6 +248,8 @@ def main():
             time.sleep(.2)
         hooks = json.loads(ready.read_text())
         emit(event="hooks", **hooks)
+        if args.all_actions and hooks.get("protocol") != 2:
+            raise RuntimeError("Recompile the updated background plugin (protocol 2) first.")
         if hooks.get("patched", 0) <= 0:
             raise RuntimeError("No compatible Unity input calls were redirected.")
         bridge.wait(timeout=60, poll=1, cmd="alive")
@@ -314,11 +359,26 @@ def main():
                 raise KeyboardInterrupt
             # Query the live state before input; abort if game has left expedition.
             prior, _ = state()
-            image, result = ch.action(d.move, 0, .5, .5, cfg["tick_seconds"] * d.hold_ticks)
+            seconds = cfg["tick_seconds"] * d.hold_ticks
+            if args.all_actions:
+                image, result = ch.extended_action(d, seconds)
+            else:
+                image, result = ch.action(d.move, 0, .5, .5, seconds)
             after, _ = state()
+            if args.all_actions:
+                removed = mining_evidence(prior, after, d, result)
+                after["terrain_removed_delta"] = removed
+                emit(event="action_result", action=d.name(), key_reads=result.get("key_reads"),
+                     jump_reads=result.get("jump_reads"), mouse_reads=result.get("mouse_reads"),
+                     ui_reads=result.get("ui_reads"), cursor_reads=result.get("cursor_reads"),
+                     active_frames=result.get("active_frames"), mined=removed,
+                     dx=round(after["pos_x"]-prior["pos_x"], 4),
+                     dy=round(after["pos_y"]-prior["pos_y"], 4))
             if result["frame"] <= last_frame:
                 raise RuntimeError("Game frame stalled")
-            if d.move != "none" and (result.get("key_reads", 0) + result.get("axis_reads", 0)) <= 0:
+            if result.get("active_frames") == 0:
+                raise RuntimeError("No active game frames during action; no transition recorded. Restart in a stable expedition.")
+            if not args.all_actions and d.move != "none" and (result.get("key_reads", 0) + result.get("axis_reads", 0)) <= 0:
                 raise RuntimeError("Virtual movement not read by game; refusing invalid training transition")
             last_frame = result["frame"]
             last = after
@@ -329,7 +389,7 @@ def main():
         emit(event="phase", phase="model_initializing")
         model = make_model("maskable", env, "cuda" if torch.cuda.is_available() else "cpu", 0, args.model)
         initial_updates = model._n_updates
-        emit(event="phase", phase="learning", mode="background")
+        emit(event="phase", phase="learning", mode="background", all_actions=args.all_actions)
         start = time.monotonic()
         class Cb(BaseCallback):
             def _on_step(self):
@@ -347,8 +407,9 @@ def main():
         except Exception:
             pass
         if model is not None and model._n_updates > initial_updates:
-            model.save(run / "maskable_background")
-            emit(event="checkpoint", path=str(run / "maskable_background.zip"))
+            name = "maskable_background_all_actions" if args.all_actions else "maskable_background"
+            model.save(run / name)
+            emit(event="checkpoint", path=str(run / (name + ".zip")))
         if env is not None:
             env.close()
         if bridge is not None:
