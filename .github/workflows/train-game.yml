@@ -90,9 +90,9 @@ jobs:
         env:
           CUNEURAL_WATCH: Body,Limb,PlayerCamera,PreRunScript,TutorialHandler
         run: |
+          set +e +o pipefail   # missing checkpoints and game crashes are handled below, not fatal
           start=$(date +%s); attempt=0
-          latest() { ls runs/train/checkpoints/${ALGO}_*.zip runs/resume/checkpoints/${ALGO}_*.zip 2>/dev/null \
-                       | xargs -r ls -t | head -1; }
+          latest() { ls -t runs/train/checkpoints/${ALGO}_*.zip runs/resume/checkpoints/${ALGO}_*.zip 2>/dev/null | head -1; }
           while :; do
             left=$(( TRAIN_SECONDS - ($(date +%s) - start) ))
             [ "$left" -gt 120 ] && [ "$attempt" -lt 6 ] || break
@@ -112,8 +112,9 @@ jobs:
         env:
           CUNEURAL_WATCH: Body,Limb,PlayerCamera,PreRunScript,TutorialHandler
         run: |
+          set +e +o pipefail
           f=runs/train/checkpoints/${ALGO}_final.zip
-          [ -f "$f" ] || f=$(ls runs/train/checkpoints/*.zip 2>/dev/null | sort -V | tail -1)
+          [ -f "$f" ] || f=$(ls -t runs/train/checkpoints/*.zip 2>/dev/null | head -1)
           [ -n "$f" ] || { echo "no checkpoint"; exit 0; }
           python scripts/run_survival.py --config configs/cu-1.0.1-windows-survival.json --mode play --algo "$ALGO" \
             --model "$f" --steps 120 --seconds 600 --game "$CU_GAME_EXE" --run-dir runs/eval \
