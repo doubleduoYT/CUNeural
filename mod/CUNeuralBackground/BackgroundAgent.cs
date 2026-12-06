@@ -23,6 +23,9 @@ namespace CUNeural.Background
         static int jump, ui, oldJump, oldUi, jumpReads, uiReads;
         static int mouseReleaseFrame = -1, uiReleaseFrame = -1;
         static bool worldAim;
+        static bool drag;
+        static Vector3 dragDestination;
+        static double startedAt;
         static Vector3 targetWorld;
         Type bodyType;
         static double expires, idleUntil;
@@ -48,7 +51,7 @@ namespace CUNeural.Background
             var transpiler = new HarmonyMethod(typeof(BackgroundAgent).GetMethod("Redirect", BindingFlags.Static | BindingFlags.NonPublic));
             foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
             {
-                if (asm.GetName().Name != "Assembly-CSharp") continue;
+                if (asm.GetName().Name != "Assembly-CSharp" && asm.GetName().Name != "UnityEngine.UI") continue;
                 Type[] types;
                 try { types = asm.GetTypes(); } catch (ReflectionTypeLoadException e) { types = e.Types; }
                 foreach (var t in types)
@@ -68,7 +71,7 @@ namespace CUNeural.Background
                     }
                 }
             }
-            Write("ready.json", "{\"patched\":" + patched + ",\"failed\":" + failed + ",\"protocol\":2}");
+            Write("ready.json", "{\"patched\":" + patched + ",\"failed\":" + failed + ",\"protocol\":3}");
             Logger.LogInfo("Background virtual-input candidates patched=" + patched + ", failed=" + failed);
         }
 
@@ -142,6 +145,9 @@ namespace CUNeural.Background
                 if (original.Name == "GetKeyUp") name = "KeyUp";
                 if (original.Name == "GetAxis") name = "Axis";
                 if (original.Name == "GetAxisRaw") name = "AxisRaw";
+                if (original.Name == "GetButton") name = "Button";
+                if (original.Name == "GetButtonDown") name = "ButtonDown";
+                if (original.Name == "GetButtonUp") name = "ButtonUp";
             }
             else if (ps.Length == 1 && ps[0].ParameterType == typeof(int))
             {
@@ -176,17 +182,17 @@ namespace CUNeural.Background
         static int Code(KeyCode k)
         {
             switch (k) { case KeyCode.A: return 1; case KeyCode.D: return 2; case KeyCode.Space: return 3;
-                case KeyCode.Tab: return 4; case KeyCode.R: return 5; case KeyCode.C: return 6; default: return -1; }
+                case KeyCode.Tab: return 4; case KeyCode.R: return 5; case KeyCode.C: return 6; case KeyCode.W: return 7; case KeyCode.S: return 8; case KeyCode.X: return 9; case KeyCode.Q: return 10; case KeyCode.T: return 11; case KeyCode.F: return 12; case KeyCode.LeftControl: case KeyCode.RightControl: return 13; case KeyCode.LeftShift: case KeyCode.RightShift: return 14; case KeyCode.Mouse0: return 100; case KeyCode.Mouse1: return 101; default: return -1; }
         }
         static int Code(string k)
         {
-            switch (k.ToLowerInvariant()) { case "a": return 1; case "d": return 2; case "space": return 3;
-                case "tab": return 4; case "r": return 5; case "c": return 6; default: return -1; }
+            switch ((k ?? "").ToLowerInvariant()) { case "a": return 1; case "d": return 2; case "space": return 3;
+                case "tab": return 4; case "r": return 5; case "c": return 6; case "w": return 7; case "s": return 8; case "x": return 9; case "q": return 10; case "t": return 11; case "f": return 12; case "left ctrl": case "right ctrl": return 13; case "left shift": case "right shift": return 14; case "mouse 0": return 100; case "mouse 1": return 101; default: return -1; }
         }
         static bool Matches(int k)
         {
             return k > 0 && (k == key || (k == 3 && jump == 1) ||
-                (k == ui && Time.frameCount == startFrame));
+                (k == ui && (ui == 7 || ui == 8 || ui == 9 || ui == 13 || ui == 14 || Time.frameCount == startFrame)));
         }
         static bool CountKey(int k)
         {
@@ -200,12 +206,12 @@ namespace CUNeural.Background
             return k > 0 && ((Time.frameCount == endFrame && (k == oldKey || (k == 3 && oldJump == 1))) ||
                 (Time.frameCount == uiReleaseFrame && k == oldUi));
         }
-        public static bool Key(KeyCode k) { return armed ? Held(Code(k)) : Input.GetKey(k); }
-        public static bool Key(string k) { return armed ? Held(Code(k)) : Input.GetKey(k); }
-        public static bool KeyDown(KeyCode k) { return armed ? Edge(Code(k)) : Input.GetKeyDown(k); }
-        public static bool KeyDown(string k) { return armed ? Edge(Code(k)) : Input.GetKeyDown(k); }
-        public static bool KeyUp(KeyCode k) { return armed ? Released(Code(k)) : Input.GetKeyUp(k); }
-        public static bool KeyUp(string k) { return armed ? Released(Code(k)) : Input.GetKeyUp(k); }
+        public static bool Key(KeyCode k) { return armed ? (Code(k) >= 100 ? Mouse(Code(k)-100) : Held(Code(k))) : Input.GetKey(k); }
+        public static bool Key(string k) { return armed ? (Code(k) >= 100 ? Mouse(Code(k)-100) : Held(Code(k))) : Input.GetKey(k); }
+        public static bool KeyDown(KeyCode k) { return armed ? (Code(k) >= 100 ? MouseDown(Code(k)-100) : Edge(Code(k))) : Input.GetKeyDown(k); }
+        public static bool KeyDown(string k) { return armed ? (Code(k) >= 100 ? MouseDown(Code(k)-100) : Edge(Code(k))) : Input.GetKeyDown(k); }
+        public static bool KeyUp(KeyCode k) { return armed ? (Code(k) >= 100 ? MouseUp(Code(k)-100) : Released(Code(k))) : Input.GetKeyUp(k); }
+        public static bool KeyUp(string k) { return armed ? (Code(k) >= 100 ? MouseUp(Code(k)-100) : Released(Code(k))) : Input.GetKeyUp(k); }
         // Protocol mouse: 1=left hold (legacy), 2=left click, 3=right hold, 4=right click.
         static bool ButtonMatches(int b, int mode) { return (b == 0 && (mode == 1 || mode == 2)) || (b == 1 && (mode == 3 || mode == 4)); }
         static bool IsClick(int mode) { return mode == 2 || mode == 4; }
@@ -227,6 +233,10 @@ namespace CUNeural.Background
             return (IsClick(mouse) && ButtonMatches(b, mouse) && Time.frameCount == mouseReleaseFrame) ||
                 (!IsClick(oldMouse) && ButtonMatches(b, oldMouse) && Time.frameCount == endFrame);
         }
+        static int NamedButton(string name) { return name == "Fire1" ? 0 : name == "Fire2" ? 1 : -1; }
+        public static bool Button(string name) { return armed ? Mouse(NamedButton(name)) : Input.GetButton(name); }
+        public static bool ButtonDown(string name) { return armed ? MouseDown(NamedButton(name)) : Input.GetButtonDown(name); }
+        public static bool ButtonUp(string name) { return armed ? MouseUp(NamedButton(name)) : Input.GetButtonUp(name); }
         public static bool InputFocus() { if (armed && virtualFocus) { focusReads++; return true; } return Application.isFocused; }
         static float Horizontal(string axis)
         {
@@ -241,6 +251,7 @@ namespace CUNeural.Background
         {
             if (!armed) return Input.mousePosition;
             cursorReads++;
+            if (drag) return Vector3.Lerp(cursor, dragDestination, Mathf.Clamp01((float)((Now-startedAt)/Math.Max(.05, expires-startedAt)*1.5)));
             if (worldAim && Camera.main != null)
             {
                 Vector3 point = Camera.main.WorldToScreenPoint(targetWorld);
@@ -266,7 +277,7 @@ namespace CUNeural.Background
                 activeFrames++;
                 lastActiveFrame = Time.frameCount;
             }
-            if (armed && Now >= idleUntil) { armed = false; key = mouse = jump = ui = 0; }
+            if (armed && Now >= idleUntil && !busy) { armed = false; key = mouse = jump = ui = 0; }
             if (busy && pending != 0 && Now >= expires)
             {
                 oldKey = key; oldMouse = mouse; oldJump = jump; key = mouse = jump = ui = 0; endFrame = Time.frameCount + 1;
@@ -291,7 +302,8 @@ namespace CUNeural.Background
             }
             int k, b, ms, j = 0, u = 0, aim = 0;
             float x, y;
-            bool extended = p.Length == 10 && p[1] == "step2";
+            bool dragging = p.Length == 12 && p[1] == "drag";
+            bool extended = (p.Length == 10 && p[1] == "step2") || dragging;
             bool legacy = p.Length == 7 && p[1] == "step";
             if ((!extended && !legacy) || patched == 0 ||
                 !Int32.TryParse(p[2], out k) || k < 0 || k > 2) return;
@@ -299,7 +311,7 @@ namespace CUNeural.Background
             {
                 if (!Int32.TryParse(p[3], out j) || j < 0 || j > 1 ||
                     !Int32.TryParse(p[4], out b) || b < 0 || b > 4 ||
-                    !Int32.TryParse(p[5], out u) || (u != 0 && (u < 4 || u > 6)) ||
+                    !Int32.TryParse(p[5], out u) || (u != 0 && (u < 4 || u > 14)) ||
                     !Int32.TryParse(p[6], out aim) || aim < 0 || aim > 1 ||
                     !Single.TryParse(p[7], NumberStyles.Float, CultureInfo.InvariantCulture, out x) ||
                     !Single.TryParse(p[8], NumberStyles.Float, CultureInfo.InvariantCulture, out y) ||
@@ -312,6 +324,10 @@ namespace CUNeural.Background
                     !Single.TryParse(p[5], NumberStyles.Float, CultureInfo.InvariantCulture, out y) ||
                     !Int32.TryParse(p[6], out ms)) return;
             }
+            float dx = 0, dy = 0;
+            if (dragging && (aim != 0 || b != 3 || !Single.TryParse(p[10], NumberStyles.Float, CultureInfo.InvariantCulture, out dx) ||
+                !Single.TryParse(p[11], NumberStyles.Float, CultureInfo.InvariantCulture, out dy) ||
+                !(dx >= 0 && dx <= 1 && dy >= 0 && dy <= 1))) return;
             if (ms < 50 || ms > 3000 || (aim == 1 ? !(x >= -4 && x <= 4 && y >= -4 && y <= 4) :
                 !(x >= 0 && x <= 1 && y >= 0 && y <= 1))) return;
             if (aim == 1)
@@ -321,12 +337,14 @@ namespace CUNeural.Background
                 targetWorld = ((Component)bodies[0]).transform.position + new Vector3(x, y, 0f);
             }
             worldAim = aim == 1;
+            drag = dragging;
+            dragDestination = new Vector3(dx*(Screen.width-1), (1f-dy)*(Screen.height-1), 0);
             keyReads = mouseReads = cursorReads = axisReads = focusReads = activeFrames = jumpReads = uiReads = 0;
             lastActiveFrame = -1;
             cursor = new Vector3(x * (Screen.width - 1), (1f - y) * (Screen.height - 1), 0);
             key = k; mouse = b; jump = j; ui = u; armed = true; startFrame = Time.frameCount + 1;
             oldUi = ui; uiReleaseFrame = startFrame + 1; mouseReleaseFrame = startFrame + 1;
-            expires = Now + ms / 1000.0; idleUntil = expires + 5.0;
+            startedAt = Now; expires = startedAt + ms / 1000.0; idleUntil = expires + 5.0;
             pending = seqId; busy = true;
         }
 
@@ -340,10 +358,12 @@ namespace CUNeural.Background
             {
                 tex = ScreenCapture.CaptureScreenshotAsTexture();
                 if (tex == null || tex.width < 84 || tex.height < 84) throw new InvalidOperationException("capture unavailable");
+                var bodies = bodyType == null ? new UnityEngine.Object[0] : UnityEngine.Object.FindObjectsOfType(bodyType);
+                int bodyId = bodies.Length == 1 ? bodies[0].GetInstanceID() : 0;
                 var name = "frame_" + seq + ".png";
                 File.WriteAllBytes(Path.Combine(directory, name), ImageConversion.EncodeToPNG(tex));
                 Write("reply_" + seq + ".json", "{\"ok\":true,\"seq\":" + seq +
-                    ",\"frame\":" + Time.frameCount + ",\"focused\":" + (Application.isFocused ? "true" : "false") +
+                    ",\"frame\":" + Time.frameCount + ",\"body_id\":" + bodyId + ",\"focused\":" + (Application.isFocused ? "true" : "false") +
                     ",\"key_reads\":" + keyReads + ",\"mouse_reads\":" + mouseReads + ",\"cursor_reads\":" + cursorReads + ",\"axis_reads\":" + axisReads + ",\"focus_reads\":" + focusReads + ",\"jump_reads\":" + jumpReads + ",\"ui_reads\":" + uiReads + ",\"active_frames\":" + activeFrames + ",\"action_started\":" + startFrame + "}");
             }
             catch (Exception)
