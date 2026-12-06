@@ -90,6 +90,13 @@ jobs:
             --replay ${{ needs.plan.outputs.replay }} --threads 4 --final-eval-all \
             --max-minutes ${{ needs.plan.outputs.minutes }} --out out
           cp out/report.json out/${{ matrix.arm }}_seed${{ matrix.seed }}/report.json
+      - name: Record a short labelled MOCK evaluation video (levels 1-7, held-out seed)
+        if: matrix.arm != 'random'
+        continue-on-error: true
+        timeout-minutes: 15
+        run: |
+          d=out/${{ matrix.arm }}_seed${{ matrix.seed }}
+          python scripts/record_mock.py --algo ${{ matrix.arm }} --model $d/model.zip --seed 100 --out $d/mock_eval
       - uses: actions/upload-artifact@v4
         if: always()
         with:
