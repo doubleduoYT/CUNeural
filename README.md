@@ -18,6 +18,8 @@ Casualties: Unknown용 화면 기반 강화학습 프로젝트입니다. Gymnasi
 
 `steps`, `train_seconds`, `record_seconds`로 실행 범위를 지정합니다. 녹화 기본값은 300초입니다. PPO는 rollout 단위로 최적화하므로 실제 수집 스텝이 요청치보다 많을 수 있습니다. 실행 시간 상한은 환경 스텝 사이에 확인합니다. 학습이 완료된 같은 모델과 프로필의 `resume_run`을 제공하면 해당 Actions 실행의 `latest.zip`을 재개합니다. 체크포인트를 불러올 때 신뢰하는 실행만 선택하세요.
 
+Windows의 `scenario=expedition`은 기본 훈련을 건너뛰고 새 탐사를 시작합니다. `resume_run`으로 기본 훈련 체크포인트가 있는 실행을 지정하면 해당 정책으로 탐사 한 번을 녹화합니다. `evaluation.json`에서 행동별 횟수, 오른쪽 입력 비율, 최장 연속 오른쪽 입력을 확인할 수 있습니다.
+
 **Settings → Secrets and variables → Actions**에서 설정합니다.
 
 | Secret | 값 |
