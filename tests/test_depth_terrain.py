@@ -1,0 +1,93 @@
+from types import SimpleNamespace
+import pytest
+
+from cuneural.depth_frontier import DepthFrontier
+from cuneural.terrain_memory import TerrainMemory, material_map
+from cuneural.actions import ActionConfig, decode
+from scripts.run_background import Channel
+
+
+def state(x=0., y=0., grounded=True, drop=0., identity=("game", 1), grid=None):
+    return {"pos_x": x, "pos_y": y, "player_found": True,
+            "depth_identity": identity, "grounded": grounded, "consciousness": 100,
+            "since_last": {"max_drop": drop},
+            "terrain": {"player_block": [0, 0],
+                        "material_ids": grid if grid is not None else [[0,0,0],[1,0,2],[1,1,2]]}}
+
+
+def test_lower_frontier_not_repeatable_and_upward_detour_allowed():
+    f = DepthFrontier()
+    assert f.update(state()) == 0
+    assert f.update(state(y=4)) == 0
+    assert f.update(state(y=-4)) == 0
+    assert f.update(state(y=-4)) == pytest.approx(.18)
+    assert f.update(state(y=0)) == 0
+    assert f.update(state(y=-4)) == 0
+
+
+def test_no_airborne_or_unsafe_landing_reward():
+    f = DepthFrontier()
+    f.update(state())
+    assert f.update(state(y=-20, grounded=False, drop=20)) == 0
+    assert f.update(state(y=-20, drop=1)) == 0
+    assert f.update(state(y=-20)) == 0
+
+
+def test_discontinuity_latched():
+    f = DepthFrontier()
+    f.update(state())
+    assert f.update(state(y=-445)) == 0
+    assert f.invalid
+    assert f.update(state(y=-446)) == 0
+
+
+def test_identity_change_latched():
+    f = DepthFrontier()
+    f.update(state())
+    f.update(state(y=-4, identity=("game",2)))
+    assert f.invalid
+
+
+def test_material_map_coordinates():
+    m=material_map(state())
+    assert m[(-1,0)] == 1 and m[(1,0)] == 2
+    assert m[(0,-1)] == 1 and m[(0,1)] == 0
+    assert material_map(state(grid=[[1,2]])) == {}
+
+
+@pytest.mark.parametrize("y", [-8,8])
+def test_escape_both_directions(y):
+    t=TerrainMemory()
+    a=SimpleNamespace(move="left", jump=False, mouse="none")
+    s=state()
+    for i in range(8):
+        reward, info=t.update(s,s,a,{})
+    assert info["trapped_candidate"]
+    reward, info=t.update(s,state(y=y),a,{})
+    assert info["escaped"] and reward==pytest.approx(.25)
+
+
+def test_material_effort_requires_observed_removal():
+    t=TerrainMemory()
+    a=SimpleNamespace(move="none",jump=False,mouse="left_hold")
+    before=state()
+    after=state(grid=[[0,0,0],[0,0,2],[1,1,2]])
+    after["since_last"]["block_damage_calls"]=5
+    after["terrain_removed_delta"]=1
+    t.update(before,after,a,{"mouse_reads":0,"cursor_reads":1})
+    assert not t.effort
+    t.update(before,after,a,{"mouse_reads":1,"cursor_reads":1})
+    assert t.effort=={1:5}
+
+
+def test_extended_action_shape_and_drag_encoding(tmp_path,monkeypatch):
+    cfg=ActionConfig(aim_grid=7,screen_aim=True,drag_enabled=True,
+        aim_enabled=True,verified_mouse=("none","right_drag"))
+    cfg.validate()
+    assert cfg.nvec==[3,2,3,99,6,7,49]
+    d=decode([0,0,0,50,5,0,48],cfg)
+    assert d.mouse=="right_drag" and d.screen_target and d.drag_target
+    ch=Channel(tmp_path)
+    monkeypatch.setattr(ch,"call",lambda s:s)
+    assert ch.extended_action(d,.17).startswith("drag 0 0 3 0 0 ")
+    assert len(ActionConfig().nvec)==6
