@@ -19,7 +19,7 @@ def pair(v):
 
 
 class DemoContinuity:
-    """Reject boundary-crossing labels, but resume after two stable intervals.
+    """Reject boundary-crossing labels, but resume labeling on the third stable interval.
 
     The game can move the body hundreds of units during pod/scene transitions.
     A discontinuity is not death. Start a new observation segment instead of
