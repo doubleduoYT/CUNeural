@@ -241,7 +241,11 @@ jobs:
       - name: Generate performance dashboard
         if: always()
         run: |
-          if (Test-Path runs/vision/training.jsonl) { python scripts/report.py runs/vision }
+          if (Test-Path runs/vision/training.jsonl) {
+            $reportPython = 'python'
+            if ($env:SCENARIO -eq 'local-smoke') { $reportPython = '.\.venv\Scripts\python.exe' }
+            & $reportPython scripts/report.py runs/vision
+          }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
