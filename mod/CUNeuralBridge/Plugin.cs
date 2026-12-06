@@ -465,10 +465,90 @@ namespace CUNeural.Bridge
             if (g is bool && !(bool)g) _accAirFrames++;
         }
 
+        // Explicit opt-in manual demonstrations only. Never poll desktop-wide
+        // input, arbitrary characters, clipboard or text. Discard any window
+        // containing an unfocused/paused/missing-player frame.
+        static readonly string[] DemoNames = { "a","d","space","w","s","x","tab","r","c","q","t","f","ctrl","shift","mouse0","mouse1" };
+        static readonly KeyCode[] DemoKeys = { KeyCode.A,KeyCode.D,KeyCode.Space,KeyCode.W,KeyCode.S,KeyCode.X,KeyCode.Tab,KeyCode.R,KeyCode.C,KeyCode.Q,KeyCode.T,KeyCode.F,KeyCode.LeftControl,KeyCode.LeftShift,KeyCode.Mouse0,KeyCode.Mouse1 };
+        readonly bool _demoEnabled = Environment.GetEnvironmentVariable("CUNEURAL_DEMO") == "1";
+        readonly int[] _demoHeld = new int[16], _demoDown = new int[16], _demoUp = new int[16];
+        int _demoFrames, _demoInvalid, _demoBody;
+        bool _demoPointer;
+        Vector2 _demoStartScreen, _demoEndScreen, _demoStartWorld;
+        void DemoSample()
+        {
+            if (!_demoEnabled) return;
+            if (!Application.isFocused || Time.timeScale <= 0 || _body == null)
+            { _demoInvalid++; return; }
+            int id = _body.GetInstanceID();
+            if (_demoFrames != 0 && _demoBody != id) { _demoInvalid++; return; }
+            try
+            {
+                _demoBody = id;
+                _demoFrames++;
+                bool mouse = false;
+                for (int i = 0; i < DemoKeys.Length; i++)
+                {
+                    bool held = Input.GetKey(DemoKeys[i]);
+                    bool down = Input.GetKeyDown(DemoKeys[i]);
+                    bool up = Input.GetKeyUp(DemoKeys[i]);
+                    if (held) _demoHeld[i]++;
+                    if (down) _demoDown[i]++;
+                    if (up) _demoUp[i]++;
+                    if (i >= 14 && (held || down || up)) mouse = true;
+                }
+                var cam = Camera.main;
+                if (mouse && cam != null && Screen.width > 0 && Screen.height > 0)
+                {
+                    var mp = Input.mousePosition;
+                    var screen = new Vector2(mp.x / Screen.width, 1f - mp.y / Screen.height);
+                    var world = cam.ScreenToWorldPoint(new Vector3(mp.x, mp.y, -cam.transform.position.z));
+                    if (!_demoPointer)
+                    {
+                        _demoPointer = true; _demoStartScreen = screen;
+                        _demoStartWorld = new Vector2(world.x, world.y);
+                    }
+                    _demoEndScreen = screen;
+                }
+            }
+            catch { _demoInvalid++; }
+        }
+
+        void DemoCounts(StringBuilder sb, int[] counts)
+        {
+            sb.Append("{");
+            for (int i = 0; i < DemoNames.Length; i++)
+            {
+                if (i != 0) sb.Append(",");
+                sb.Append(Json.Str(DemoNames[i])).Append(":").Append(counts[i]);
+            }
+            sb.Append("}");
+        }
+
+        void DemoReport(StringBuilder sb)
+        {
+            if (!_demoEnabled) return;
+            sb.Append(",\"demo_input\":{\"frames\":").Append(_demoFrames)
+              .Append(",\"invalid_frames\":").Append(_demoInvalid)
+              .Append(",\"body_id\":").Append(_demoBody).Append(",\"held\":");
+            DemoCounts(sb, _demoHeld);
+            sb.Append(",\"down\":"); DemoCounts(sb, _demoDown);
+            sb.Append(",\"up\":"); DemoCounts(sb, _demoUp);
+            sb.Append(",\"pointer_start\":").Append(_demoPointer ? Json.Val(_demoStartScreen) : "null")
+              .Append(",\"pointer_end\":").Append(_demoPointer ? Json.Val(_demoEndScreen) : "null")
+              .Append(",\"pointer_world\":").Append(_demoPointer ? Json.Val(_demoStartWorld) : "null").Append("}");
+            Array.Clear(_demoHeld, 0, _demoHeld.Length);
+            Array.Clear(_demoDown, 0, _demoDown.Length);
+            Array.Clear(_demoUp, 0, _demoUp.Length);
+            _demoFrames = _demoInvalid = _demoBody = 0;
+            _demoPointer = false;
+        }
+
         void Update()
         {
             _ticks++;
             Accumulate();
+            DemoSample();
             // Heartbeat in the BepInEx log: proves the Unity loop runs even if TCP does not.
             if (_beats < 60 && Time.realtimeSinceStartup >= _nextBeat)
             {
@@ -673,6 +753,7 @@ namespace CUNeural.Bridge
                 _accFrames = _accAirFrames = 0;
                 _blockDamageCalls = _blockSetCalls = _blockRemoved = 0;
             }
+            DemoReport(sb);
             sb.Append("}");
         }
 
