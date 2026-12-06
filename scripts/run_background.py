@@ -204,7 +204,7 @@ def main():
     from cuneural.adaptive_navigation import Navigator, FEATURES as NAV_FEATURES
     from cuneural.adaptive_features import AdaptiveExtractor
     from cuneural.actions import ActionConfig, decode
-    from cuneural.demonstrations import DemoWriter, label_interval, load_chunks, offline_model, behavior_clone, adaptive_kwargs
+    from cuneural.demonstrations import DemoWriter, label_interval, load_chunks, offline_model, behavior_clone, adaptive_kwargs, read_chunk
     from gymnasium import spaces
     from scripts.run_survival import load_config, make_model
     from stable_baselines3.common.callbacks import BaseCallback
@@ -305,15 +305,16 @@ def main():
         paths=[]
         for directory in args.imitate_demo:
             paths.extend(load_chunks(directory,profile,ac,spec))
-        if len(paths)<2:
-            parser.error("Record at least two chunks of valid demonstrations (65+ samples) first")
+        valid_samples=sum(len(read_chunk(path,spec,ac)["action"]) for path in paths)
+        if valid_samples<65 or len(paths)<2:
+            parser.error("Record at least 65 valid samples in two or more chunks first")
         device="cuda" if torch.cuda.is_available() else "cpu"
         model=offline_model(ac,spec,device,args.rollout_steps,AdaptiveExtractor)
         if args.model:
             model=MaskablePPO.load(args.model,env=model.get_env(),device=device)
         dest=Path.home()/"CUNeural"/"imitation-models"/time.strftime("%Y%m%d_%H%M%S")
         dest.mkdir(parents=True,exist_ok=False)
-        emit(event="imitation_start",chunks=len(paths),epochs=args.bc_epochs,device=device)
+        emit(event="imitation_start",chunks=len(paths),samples=valid_samples,epochs=args.bc_epochs,device=device)
         behavior_clone(model,paths,spec,ac,args.bc_epochs,emit)
         out=dest/"maskable_adaptive_bc"
         pending=dest/"pending.zip"
@@ -322,7 +323,7 @@ def main():
         out.with_suffix(".profile.json").write_text(json.dumps({"schema":schema,"profile":profile,
             "steps":model.num_timesteps,"updates":model._n_updates,
             "terrain_effort":meta.get("terrain_effort",{}) if args.model else {},
-            "imitation_chunks":len(paths),"imitation_epochs":args.bc_epochs}),encoding="utf-8")
+            "imitation_chunks":len(paths),"imitation_samples":valid_samples,"imitation_epochs":args.bc_epochs}),encoding="utf-8")
         emit(event="imitation_complete",path=str(out.with_suffix(".zip")),
              message="Offline behavior cloning complete; resume using --adaptive-navigation --train --model")
         return
