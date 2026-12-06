@@ -9,11 +9,11 @@ guessed. Pixels remain the policy observation.
 | Signal | Status | Evidence |
 | --- | --- | --- |
 | `pos_x` | direction verified (3 runs) | Windows 47599071220, 47599481663, 47599814022: `d` hold +19 (stops at a wall), `a` hold −25 to −33 |
-| `pos_y`, `grounded`, `since_last` | readable, jump **not observed** | 47599814022: `space` tap, `d+space` and a 1.5 s `space` hold gave 0 airborne frames and no rise over 13 accumulated frames each, in the training room right after Start. Either jump is gated there or it needs something else; do not reward jumping yet |
+| `pos_y`, `grounded`, `since_last` | **airborne detection verified** (1 run) | 47601820316: holding `d+space` against the right wall lifted `pos_y` by 4.7 with 4 airborne frames and `grounded=false`, then the player landed. On open floor, a `space` tap, `d+space` tap, or a 1.5 s hold gave no jump, although Unity's legacy Input saw the key (47601510047). The jump condition on open floor is unknown |
 | `hunger`, `thirst`, `energy` | trend observed | decreasing over about 10 s; rate and units unverified |
 | `consciousness`, `brain_health`, `blood_volume`, `blood_oxygen`, `shock`, `pain_avg`, `bleed_rate`, `internal_bleeding`, `stamina`, `temperature`, `sickness`, `radiation` | present, healthy values only | needs a controlled injury test |
 | per-limb `skin`, `muscle`, `broken`, `dislocated`, `infected`, `infection`, `pain`, `bleed`, `dismembered` | present, healthy values only | needs a controlled injury test |
-| death / terminal | **unknown** | no explicit flag; must be observed (controlled death test) before use |
+| death / terminal | **unknown; cannot be observed in Basic Training** | The training-room tutorial object has a force-player-alive flag set (47601820316), so the player cannot die there. Death must be verified in a normal run. Training-room episodes should end by time or goal, never by death |
 
 Raw values are only ever stored in the encrypted private channel
 (`docs/runtime/private-diagnostics.md`). Public reports carry derived numbers
