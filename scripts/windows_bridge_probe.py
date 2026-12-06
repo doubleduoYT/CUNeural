@@ -76,6 +76,16 @@ def main():
             def changed(a, b):
                 return round(float(np.mean(np.abs(a.astype(np.int16) - b.astype(np.int16)).max(axis=2) > 24)), 4)
 
+            shots = private / "shots"
+            shots.mkdir(exist_ok=True)
+
+            def shot(label):
+                """Downscaled screenshot, PRIVATE only (encrypted channel), never published."""
+                from PIL import Image
+                img = Image.fromarray(grab()[:, :, ::-1])  # mss gives BGR(A)
+                img.thumbnail((640, 480))
+                img.save(shots / f"{len(list(shots.iterdir())):02d}_{label}.png", optimize=True)
+
             def snap(label):
                 st = bridge.call("state").get("objects")
                 raw[label] = st
@@ -109,6 +119,7 @@ def main():
                 b = grab()
                 p = bridge.call("ping")
                 s = snap(f"state_after_{label}")
+                shot(f"route_{label}")
                 mark(f"route_{label}", ping=pub_ping(p), changed_px_frac=changed(a, b),
                      objects=summarize_objects(s), changed_vs_prev=changed_field_counts(s_prev, s))
                 s_prev = s
@@ -167,6 +178,15 @@ def main():
             raw["full_state_after_jump_hold"] = bridge.call("state").get("objects", {}).get("Body")
             hold("jump_w", ["w"], 3.0, release_after=0.6)
             hold("jump_up", ["up"], 3.0, release_after=0.6)
+            shot("after_jump_tests")
+            # walk to the wall on the right, then try wall jump / climb there
+            hold("to_wall", ["d"], 4.0)
+            shot("at_wall")
+            hold("wall_jump", ["d", "space"], 3.0)
+            hold("wall_w", ["d", "w"], 3.0)
+            shot("after_wall_tests")
+            raw["course_objects_end"] = bridge.call("state").get("objects")
+            mark("course_objects", objects=summarize_objects(raw["course_objects_end"]))
             rep["ok"] = True
     except (BridgeError, Exception) as e:  # noqa: BLE001 - report and fail the job
         rep["error"] = f"{type(e).__name__}: {str(e)[:300]}"

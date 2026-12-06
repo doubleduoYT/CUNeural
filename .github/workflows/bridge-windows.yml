@@ -33,7 +33,7 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install Python deps
-        run: python -m pip install -q numpy mss pyautogui gdown
+        run: python -m pip install -q numpy mss pyautogui gdown pillow
       - name: Fetch private game (secret URL, sha256-verified, outside the workspace)
         shell: bash
         env:
@@ -80,6 +80,8 @@ jobs:
           Get-Item "$env:CU_GAME_DIR\BepInEx\plugins\CUNeuralBridge.dll" | Format-List Name, Length
       - name: Bridge probe (redacted)
         timeout-minutes: 12
+        env:
+          CUNEURAL_WATCH: Body,Limb,PlayerCamera,PreRunScript,MovementCourse,TutorialHandler
         run: python scripts/windows_bridge_probe.py --game "$env:CU_GAME_DIR\CasualtiesUnknown.exe" --out runs/winbridge
       - name: BepInEx log (loader/plugin lines only)
         if: always()
