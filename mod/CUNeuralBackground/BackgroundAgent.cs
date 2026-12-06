@@ -1,0 +1,254 @@
+// Experimental local-only virtual input. No OS input or game-method commands.
+// Original implementation; game calls to UnityEngine.Input are redirected
+// only inside the research game's managed assembly. Other applications are untouched.
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Reflection;
+using System.Reflection.Emit;
+using BepInEx;
+using HarmonyLib;
+using UnityEngine;
+
+namespace CUNeural.Background
+{
+    [BepInPlugin("org.cuneural.background", "CUNeural Background Experimental", "0.1.0")]
+    public class BackgroundAgent : BaseUnityPlugin
+    {
+        static bool armed;
+        static int startFrame, endFrame = -1, key, mouse, oldKey, oldMouse;
+        static double expires, idleUntil;
+        static Vector3 cursor;
+        static int keyReads, mouseReads, cursorReads;
+        static int patched, failed;
+        string directory;
+        int sequence, pending;
+        bool busy;
+        Harmony harmony;
+        static double Now { get { return (double)Stopwatch.GetTimestamp() / Stopwatch.Frequency; } }
+        static bool Active { get { return armed && Time.frameCount >= startFrame && Now < expires; } }
+
+        void Awake()
+        {
+            directory = Environment.GetEnvironmentVariable("CUNEURAL_BG_DIR");
+            if (String.IsNullOrEmpty(directory) || !Directory.Exists(directory)) { enabled = false; return; }
+            Application.runInBackground = true;
+            harmony = new Harmony("org.cuneural.background");
+            var transpiler = new HarmonyMethod(typeof(BackgroundAgent).GetMethod("Redirect", BindingFlags.Static | BindingFlags.NonPublic));
+            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                if (asm.GetName().Name != "Assembly-CSharp") continue;
+                Type[] types;
+                try { types = asm.GetTypes(); } catch (ReflectionTypeLoadException e) { types = e.Types; }
+                foreach (var t in types)
+                {
+                    if (t == null || t.ContainsGenericParameters) continue;
+                    foreach (var m in t.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly))
+                    {
+                        if (m.IsAbstract || m.ContainsGenericParameters) continue;
+                        try
+                        {
+                            if (!CallsInput(m)) continue;
+                            harmony.Patch(m, transpiler: transpiler);
+                            patched++;
+                        }
+                        catch { failed++; }
+                    }
+                }
+            }
+            Write("ready.json", "{\"patched\":" + patched + ",\"failed\":" + failed + "}");
+            Logger.LogInfo("Background virtual-input candidates patched=" + patched + ", failed=" + failed);
+        }
+
+        // Identify only methods whose IL contains a direct call to a supported
+        // Unity input API. Parse operand widths rather than scanning arbitrary bytes.
+        static readonly Dictionary<short, OpCode> Opcodes = BuildOpcodes();
+        static Dictionary<short, OpCode> BuildOpcodes()
+        {
+            var result = new Dictionary<short, OpCode>();
+            foreach (var f in typeof(OpCodes).GetFields(BindingFlags.Public | BindingFlags.Static))
+                if (f.FieldType == typeof(OpCode)) { var op = (OpCode)f.GetValue(null); result[op.Value] = op; }
+            return result;
+        }
+
+        static bool CallsInput(MethodInfo method)
+        {
+            var body = method.GetMethodBody();
+            if (body == null) return false;
+            var il = body.GetILAsByteArray();
+            for (int i = 0; i < il.Length;)
+            {
+                short value = il[i++];
+                if (value == 0xfe) value = unchecked((short)(0xfe00 | il[i++]));
+                OpCode op;
+                if (!Opcodes.TryGetValue(value, out op)) return false;
+                int n;
+                switch (op.OperandType)
+                {
+                    case OperandType.InlineNone: n = 0; break;
+                    case OperandType.ShortInlineBrTarget: case OperandType.ShortInlineI: case OperandType.ShortInlineVar: n = 1; break;
+                    case OperandType.InlineVar: n = 2; break;
+                    case OperandType.InlineI8: case OperandType.InlineR: n = 8; break;
+                    case OperandType.InlineSwitch:
+                        if (i + 4 > il.Length) return false;
+                        int count = BitConverter.ToInt32(il, i);
+                        if (count < 0 || count > (il.Length - i - 4) / 4) return false;
+                        n = 4 + count * 4; break;
+                    default: n = 4; break;
+                }
+                if (i + n > il.Length) return false;
+                if ((op == OpCodes.Call || op == OpCodes.Callvirt) && n == 4)
+                {
+                    try
+                    {
+                        var called = method.Module.ResolveMethod(BitConverter.ToInt32(il, i));
+                        if (Replacement(called) != null) return true;
+                    }
+                    catch { }
+                }
+                i += n;
+            }
+            return false;
+        }
+
+        static MethodInfo Replacement(MethodBase original)
+        {
+            if (original == null || original.DeclaringType != typeof(Input) || !original.IsStatic) return null;
+            var ps = original.GetParameters();
+            string name = null;
+            if (original.Name == "get_mousePosition" && ps.Length == 0) name = "Position";
+            else if (ps.Length == 1 && ps[0].ParameterType == typeof(KeyCode))
+            {
+                if (original.Name == "GetKey") name = "Key";
+                if (original.Name == "GetKeyDown") name = "KeyDown";
+                if (original.Name == "GetKeyUp") name = "KeyUp";
+            }
+            else if (ps.Length == 1 && ps[0].ParameterType == typeof(string))
+            {
+                if (original.Name == "GetKey") name = "Key";
+                if (original.Name == "GetKeyDown") name = "KeyDown";
+                if (original.Name == "GetKeyUp") name = "KeyUp";
+            }
+            else if (ps.Length == 1 && ps[0].ParameterType == typeof(int))
+            {
+                if (original.Name == "GetMouseButton") name = "Mouse";
+                if (original.Name == "GetMouseButtonDown") name = "MouseDown";
+                if (original.Name == "GetMouseButtonUp") name = "MouseUp";
+            }
+            if (name == null) return null;
+            var signature = new Type[ps.Length];
+            for (int i = 0; i < ps.Length; i++) signature[i] = ps[i].ParameterType;
+            return typeof(BackgroundAgent).GetMethod(name, BindingFlags.Public | BindingFlags.Static, null, signature, null);
+        }
+
+        static IEnumerable<CodeInstruction> Redirect(IEnumerable<CodeInstruction> instructions)
+        {
+            foreach (var i in instructions)
+            {
+                if (i.opcode == OpCodes.Call || i.opcode == OpCodes.Callvirt)
+                {
+                    var replacement = Replacement(i.operand as MethodBase);
+                    if (replacement != null) { i.opcode = OpCodes.Call; i.operand = replacement; }
+                }
+                yield return i;
+            }
+        }
+
+        static int Code(KeyCode k) { return k == KeyCode.A ? 1 : k == KeyCode.D ? 2 : -1; }
+        static int Code(string k) { return String.Equals(k, "a", StringComparison.OrdinalIgnoreCase) ? 1 : String.Equals(k, "d", StringComparison.OrdinalIgnoreCase) ? 2 : -1; }
+        static bool Held(int k) { if (Active && k > 0 && k == key) { keyReads++; return true; } return false; }
+        static bool Edge(int k) { return k > 0 && Active && Time.frameCount == startFrame && k == key; }
+        static bool Released(int k) { return k > 0 && Time.frameCount == endFrame && k == oldKey; }
+        public static bool Key(KeyCode k) { return armed ? Held(Code(k)) : Input.GetKey(k); }
+        public static bool Key(string k) { return armed ? Held(Code(k)) : Input.GetKey(k); }
+        public static bool KeyDown(KeyCode k) { return armed ? Edge(Code(k)) : Input.GetKeyDown(k); }
+        public static bool KeyDown(string k) { return armed ? Edge(Code(k)) : Input.GetKeyDown(k); }
+        public static bool KeyUp(KeyCode k) { return armed ? Released(Code(k)) : Input.GetKeyUp(k); }
+        public static bool KeyUp(string k) { return armed ? Released(Code(k)) : Input.GetKeyUp(k); }
+        public static bool Mouse(int b) { if (!armed) return Input.GetMouseButton(b); if (Active && b == 0 && mouse == 1) { mouseReads++; return true; } return false; }
+        public static bool MouseDown(int b) { return armed ? Active && b == 0 && mouse == 1 && Time.frameCount == startFrame : Input.GetMouseButtonDown(b); }
+        public static bool MouseUp(int b) { return armed ? b == 0 && oldMouse == 1 && Time.frameCount == endFrame : Input.GetMouseButtonUp(b); }
+        public static Vector3 Position() { if (!armed) return Input.mousePosition; cursorReads++; return cursor; }
+
+        void Write(string name, string data)
+        {
+            var dest = Path.Combine(directory, name);
+            var tmp = dest + ".tmp";
+            File.WriteAllText(tmp, data);
+            if (File.Exists(dest)) File.Delete(dest);
+            File.Move(tmp, dest);
+        }
+
+        void Update()
+        {
+            if (armed && Now >= idleUntil) { armed = false; key = mouse = 0; }
+            if (busy && pending != 0 && Now >= expires)
+            {
+                oldKey = key; oldMouse = mouse; key = mouse = 0; endFrame = Time.frameCount + 1;
+                int seq = pending; pending = 0;
+                StartCoroutine(Capture(seq));
+            }
+            var file = Path.Combine(directory, "command.txt");
+            if (!File.Exists(file)) return;
+            string line;
+            try { line = File.ReadAllText(file).Trim(); File.Delete(file); } catch (IOException) { return; }
+            var p = line.Split(' ');
+            int seqId;
+            if (p.Length < 2 || !Int32.TryParse(p[0], out seqId) || seqId <= sequence) return;
+            sequence = seqId;
+            if (p[1] == "stop") { armed = false; key = mouse = pending = 0; busy = false; return; }
+            if (busy) return;
+            if (p[1] == "capture" && p.Length == 2)
+            {
+                keyReads = mouseReads = cursorReads = 0;
+                busy = true; StartCoroutine(Capture(seqId)); return;
+            }
+            int k, b, ms;
+            float x, y;
+            if (p.Length != 7 || p[1] != "step" || patched == 0 ||
+                !Int32.TryParse(p[2], out k) || k < 0 || k > 2 ||
+                !Int32.TryParse(p[3], out b) || b < 0 || b > 1 ||
+                !Single.TryParse(p[4], NumberStyles.Float, CultureInfo.InvariantCulture, out x) ||
+                !Single.TryParse(p[5], NumberStyles.Float, CultureInfo.InvariantCulture, out y) ||
+                !(x >= 0 && x <= 1 && y >= 0 && y <= 1) ||
+                !Int32.TryParse(p[6], out ms) || ms < 50 || ms > 3000) return;
+            keyReads = mouseReads = cursorReads = 0;
+            cursor = new Vector3(x * (Screen.width - 1), (1f - y) * (Screen.height - 1), 0);
+            key = k; mouse = b; armed = true; startFrame = Time.frameCount + 1;
+            expires = Now + ms / 1000.0; idleUntil = expires + 5.0;
+            pending = seqId; busy = true;
+        }
+
+        IEnumerator Capture(int seq)
+        {
+            // Wait until game rendering is complete, not a desktop screenshot.
+            // Minimized / suspended Unity may not render: caller must time out.
+            yield return new WaitForEndOfFrame();
+            Texture2D tex = null;
+            try
+            {
+                tex = ScreenCapture.CaptureScreenshotAsTexture();
+                if (tex == null || tex.width < 84 || tex.height < 84) throw new InvalidOperationException("capture unavailable");
+                var name = "frame_" + seq + ".png";
+                File.WriteAllBytes(Path.Combine(directory, name), ImageConversion.EncodeToPNG(tex));
+                Write("reply_" + seq + ".json", "{\"ok\":true,\"seq\":" + seq +
+                    ",\"frame\":" + Time.frameCount + ",\"focused\":" + (Application.isFocused ? "true" : "false") +
+                    ",\"key_reads\":" + keyReads + ",\"mouse_reads\":" + mouseReads + ",\"cursor_reads\":" + cursorReads + "}");
+            }
+            catch (Exception)
+            {
+                Write("reply_" + seq + ".json", "{\"ok\":false,\"seq\":" + seq + "}");
+            }
+            finally { if (tex != null) Destroy(tex); busy = false; }
+        }
+
+        void OnDestroy()
+        {
+            armed = false; key = mouse = 0;
+            if (harmony != null) harmony.UnpatchSelf();
+        }
+    }
+}
