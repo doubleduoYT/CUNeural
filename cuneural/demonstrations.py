@@ -21,7 +21,8 @@ def pair(v):
 def label_interval(before,after,cfg,tick,elapsed):
     """Return (action, supervised heads), or None for ambiguous intervals."""
     d=after.get("demo_input")
-    if not isinstance(d,dict) or d.get("invalid_frames")!=0 or before.get("depth_identity")!=after.get("depth_identity"):
+    if (not isinstance(d,dict) or d.get("invalid_frames")!=0 or not before.get("depth_identity")
+            or before.get("depth_identity")!=after.get("depth_identity")):
         return None
     if type(d.get("body_id")) is not int or d["body_id"]!=after.get("body_id"):
         return None
@@ -146,7 +147,7 @@ def read_chunk(path,obs_space,config):
     n=len(a["action"])
     if not 1<=n<=64 or a["action"].shape!=(n,len(config.nvec)) or a["supervise"].shape!=a["action"].shape:
         raise ValueError("Invalid demonstration batch")
-    if a["action"].dtype!=np.int64 or a["supervise"].dtype!=np.bool_:
+    if a["action"].dtype!=np.int64 or a["supervise"].dtype!=np.bool_ or not a["supervise"].any(axis=1).all():
         raise ValueError("Invalid action labels")
     if any(np.any((a["action"][:,i]<0)|(a["action"][:,i]>=v)) for i,v in enumerate(config.nvec)):
         raise ValueError("Action outside configured space")
@@ -190,8 +191,24 @@ def behavior_clone(model,paths,obs_space,config,epochs=5,report=lambda **kw:None
     train,val=(paths[:-1],paths[-1:]) if len(paths)>=3 else (paths,[])
     optimizer=torch.optim.Adam(model.policy.parameters(),lr=3e-4)
     base=config.mask()
+    counts=[np.zeros(n,dtype=np.int64) for n in config.nvec]
+    sample_count=0
+    for p in train:
+        a=read_chunk(p,obs_space,config);sample_count+=len(a["action"])
+        for j in range(len(counts)):
+            counts[j]+=np.bincount(a["action"][a["supervise"][:,j],j],minlength=len(counts[j]))
+    weights=[]
+    for c in counts:
+        observed=c>0
+        mean=c.sum()/max(1,observed.sum())
+        weights.append(torch.as_tensor(np.clip(np.sqrt(mean/np.maximum(c,1)),.5,3.),
+                                       dtype=torch.float32,device=model.device))
+    report(event="imitation_dataset",training_samples=sample_count,validation_chunks=len(val),
+           movement_counts=counts[0].tolist(),mouse_counts=counts[4].tolist())
     def process(files,training):
         loss_sum=correct=count=0
+        head_correct=np.zeros(len(config.nvec),dtype=np.int64)
+        head_count=np.zeros_like(head_correct)
         model.policy.set_training_mode(training)
         for p in files:
             a=read_chunk(p,obs_space,config)
@@ -206,7 +223,11 @@ def behavior_clone(model,paths,obs_space,config,epochs=5,report=lambda **kw:None
                     parts=dist.distribution
                     losses=torch.stack([-d.log_prob(labels[:,j]) for j,d in enumerate(parts)],dim=1)
                     if not valid.any():continue
-                    loss=losses[valid].mean()
+                    if training:
+                        w=torch.stack([weights[j][labels[:,j]] for j in range(len(weights))],dim=1)
+                        loss=(losses[valid]*w[valid]).sum()/w[valid].sum().clamp_min(1e-6)
+                    else:
+                        loss=losses[valid].mean()
                     if training:
                         optimizer.zero_grad();loss.backward()
                         torch.nn.utils.clip_grad_norm_(model.policy.parameters(),1.)
@@ -214,7 +235,10 @@ def behavior_clone(model,paths,obs_space,config,epochs=5,report=lambda **kw:None
                 pred=torch.stack([d.probs.argmax(dim=1) for d in parts],dim=1)
                 n=int(valid.sum())
                 loss_sum+=float(loss.detach())*n;correct+=int(((pred==labels)&valid).sum());count+=n
-        return dict(loss=loss_sum/max(1,count),accuracy=correct/max(1,count),labels=count)
+                head_correct+=((pred==labels)&valid).sum(dim=0).detach().cpu().numpy()
+                head_count+=valid.sum(dim=0).detach().cpu().numpy()
+        return dict(loss=loss_sum/max(1,count),accuracy=correct/max(1,count),labels=count,
+                    head_accuracy=[float(a/b) if b else None for a,b in zip(head_correct,head_count)])
     for epoch in range(epochs):
         tr=process([train[i] for i in rng.permutation(len(train))],True)
         va=process(val,False) if val else None
