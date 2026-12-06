@@ -23,6 +23,10 @@ on:
       record_seconds:
         type: number
         default: 300
+      conservative_ppo:
+        description: Use a lower learning rate and target KL for local-soak
+        type: boolean
+        default: false
       korean_locale_probe:
         description: Try a Korean Windows user locale during calibration
         type: boolean
@@ -243,13 +247,15 @@ jobs:
           $game = Join-Path private/game $exe
           $env:CUNEURAL_BASE_PYTHON = (Get-Command python).Source
           $runner = 'scripts/start_windows.ps1'
-          powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File $runner -GameExe "$game" -Checkpoint runs/resume/latest.zip -Out runs/vision -Hours 0.23 -ChunkSteps 256 -MaxSteps 1280 -SaveEvery 128
+          $ppo = @()
+          if ('${{ inputs.conservative_ppo }}' -eq 'true') { $ppo = @('-PpoOverrides', 'configs/ppo-conservative.json') }
+          powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File $runner -GameExe "$game" -Checkpoint runs/resume/latest.zip -Out runs/vision -Hours 0.25 -ChunkSteps 256 -MaxSteps 1280 -SaveEvery 128 @ppo
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $before = @(Get-Content runs/vision/sessions.jsonl | ForEach-Object { ConvertFrom-Json -InputObject $_ })
           if (@($before | Where-Object { $_.saved_step -gt $_.from_step }).Count -lt 3) {
             throw 'Fewer than three expeditions advanced the checkpoint.'
           }
-          powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File $runner -Out runs/vision -Hours 0.08 -ChunkSteps 128 -MaxSteps 128 -SaveEvery 64
+          powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File $runner -Out runs/vision -Hours 0.08 -ChunkSteps 128 -MaxSteps 128 -SaveEvery 64 @ppo
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $after = @(Get-Content runs/vision/sessions.jsonl | ForEach-Object { ConvertFrom-Json -InputObject $_ })
           if ($after.Count -le $before.Count -or

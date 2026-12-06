@@ -19,7 +19,7 @@ def test_crash_retries_from_last_saved_step_and_deadline_is_logged(tmp_path, mon
     write_checkpoint(checkpoint, 512)
     attempts = []
 
-    def train(exe, out, model, steps, deadline, save_every, device):
+    def train(exe, out, model, steps, deadline, save_every, device, ppo_overrides):
         initial = train_local.checkpoint_steps(model)
         attempts.append(initial)
         if len(attempts) == 1:
@@ -28,7 +28,7 @@ def test_crash_retries_from_last_saved_step_and_deadline_is_logged(tmp_path, mon
         raise subprocess.TimeoutExpired(str(exe), 60)
 
     monkeypatch.setattr(train_local, "train_chunk", train)
-    args = SimpleNamespace(chunk_steps=256, max_steps=None, save_every=128, device="cpu")
+    args = SimpleNamespace(chunk_steps=256, max_steps=None, save_every=128, device="cpu", ppo_overrides=None)
     train_local.train_sessions("game.exe", tmp_path, checkpoint, time.monotonic() + 90, args, 64)
     rows = [json.loads(line) for line in (tmp_path / "sessions.jsonl").read_text().splitlines()]
     assert attempts == [512, 512]
@@ -43,7 +43,7 @@ def test_two_crashes_without_progress_stop_training(tmp_path, monkeypatch):
         raise train_local.GameCrash("crash")
 
     monkeypatch.setattr(train_local, "train_chunk", crash)
-    args = SimpleNamespace(chunk_steps=256, max_steps=None, save_every=128, device="cpu")
+    args = SimpleNamespace(chunk_steps=256, max_steps=None, save_every=128, device="cpu", ppo_overrides=None)
     with pytest.raises(RuntimeError, match="Two consecutive"):
         train_local.train_sessions("game.exe", tmp_path, checkpoint, time.monotonic() + 90, args, 64)
 

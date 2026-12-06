@@ -75,7 +75,7 @@ def check_game_exit(game):
         raise GameCrash(f"C:U exited with code {code}.")
 
 
-def train_chunk(exe, out, checkpoint, steps, deadline, save_every, device):
+def train_chunk(exe, out, checkpoint, steps, deadline, save_every, device, ppo_overrides):
     from cuneural.windows_display import require_foreground
 
     game = subprocess.Popen(
@@ -101,6 +101,8 @@ def train_chunk(exe, out, checkpoint, steps, deadline, save_every, device):
             "--out", str(out), "--checkpoint", str(checkpoint), "--device", device,
             "--steps", str(steps), "--seconds", str(max(0.01, remaining - 5)), "--save-every", str(save_every),
         ]
+        if ppo_overrides:
+            command += ["--ppo-overrides", str(ppo_overrides)]
         try:
             subprocess.run(command, cwd=ROOT, env={**os.environ, "CUNEURAL_GAME_PID": str(game.pid)},
                            timeout=remaining, check=True)
@@ -135,6 +137,7 @@ def main():
     parser.add_argument("--chunk-steps", type=int, default=1024)
     parser.add_argument("--max-steps", type=int, help="Optional additional step budget for this invocation.")
     parser.add_argument("--save-every", type=int, default=256)
+    parser.add_argument("--ppo-overrides", type=Path)
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--allow-existing-profile", action="store_true",
                         help="Back up existing C:U user data and allow training on this account.")
@@ -145,8 +148,11 @@ def main():
 
     import psutil
 
-    from cuneural.cli import fingerprint
+    from cuneural.cli import fingerprint, load_ppo_overrides
 
+    if args.ppo_overrides:
+        args.ppo_overrides = args.ppo_overrides.resolve(strict=True)
+        load_ppo_overrides(args.ppo_overrides)
     config = json.loads(PROFILE.read_text())
     rollout = config["ppo"]["n_steps"]
     budgets = [args.chunk_steps, args.save_every]
@@ -195,7 +201,7 @@ def train_sessions(exe, out, checkpoint, deadline, args, rollout):
         reason = "chunk_complete"
         summary = {}
         try:
-            train_chunk(exe, out, checkpoint, steps, deadline, args.save_every, args.device)
+            train_chunk(exe, out, checkpoint, steps, deadline, args.save_every, args.device, args.ppo_overrides)
             summary = json.loads((out / "training_summary.json").read_text())
             if summary["capture_lost"]:
                 reason = "capture_lost"

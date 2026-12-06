@@ -1,6 +1,7 @@
 import argparse
 import hashlib
 import json
+import math
 import os
 import tempfile
 import time
@@ -112,9 +113,21 @@ ALGORITHMS = {
 }
 
 
+def load_ppo_overrides(path):
+    settings = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(settings, dict) or settings.keys() != {"learning_rate", "target_kl"}:
+        raise ValueError("PPO overrides must define learning_rate and target_kl.")
+    for name, value in settings.items():
+        if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+            raise ValueError(f"PPO {name} must be a positive finite number.")
+    return settings
+
+
 def train(args, config, base, metadata):
     algorithm, policy = ALGORITHMS[args.model]
     settings = config["ppo"].copy()
+    overrides = load_ppo_overrides(args.ppo_overrides) if args.ppo_overrides else {}
+    settings.update(overrides)
     count = settings.pop("n_envs")
     policy_settings = {"net_arch": settings.pop("net_arch")}
     hidden_size = settings.pop("lstm_hidden_size", 64)
@@ -129,7 +142,10 @@ def train(args, config, base, metadata):
             previous = json.loads(args.checkpoint.with_suffix(".json").read_text())
             if previous != metadata:
                 raise ValueError("Checkpoint and profile differ.")
-            agent = algorithm.load(args.checkpoint, env=env, device=args.device, tensorboard_log=str(args.out / "tb"))
+            agent = algorithm.load(
+                args.checkpoint, env=env, device=args.device,
+                tensorboard_log=str(args.out / "tb"), **overrides,
+            )
             env.seed((config["seed"] + agent.num_timesteps) % 2**32)
         else:
             agent = algorithm(
@@ -173,6 +189,7 @@ def train(args, config, base, metadata):
                 validation, eval_freq=periodic.save_freq, n_eval_episodes=10,
                 best_model_save_path=str(best), log_path=str(best), deterministic=False,
             ))
+        print(json.dumps({"ppo": {"learning_rate": agent.learning_rate, "target_kl": agent.target_kl}}), flush=True)
         telemetry = Telemetry(args.out / "training.jsonl", args.seconds, args.rolling)
         callbacks.append(telemetry)
         start_updates = agent._n_updates
@@ -188,6 +205,7 @@ def train(args, config, base, metadata):
         write_json(args.out / "training_summary.json", {
             **metadata, "steps": agent.num_timesteps,
             "completed_optimizer_epochs": agent._n_updates, "last_train_metrics": losses,
+            "ppo": {"learning_rate": agent.learning_rate, "target_kl": agent.target_kl},
             "updated": agent._n_updates > start_updates, "capture_lost": telemetry.capture_lost,
         })
     finally:
@@ -403,6 +421,7 @@ def main():
     parser.add_argument("--seconds", type=float, default=0)
     parser.add_argument("--episodes", type=int, default=10)
     parser.add_argument("--save-every", type=int, default=1024)
+    parser.add_argument("--ppo-overrides", type=Path, help="Training-only JSON with learning_rate and target_kl.")
     parser.add_argument("--rolling", action="store_true", help="Maintain one checkpoint and end the training session on capture loss.")
     parser.add_argument("--single-episode", action="store_true", help="End a recording at the first episode boundary.")
     parser.add_argument("--checkpoint", type=Path)
@@ -411,8 +430,8 @@ def main():
     args = parser.parse_args()
     if min(args.steps, args.threads, args.episodes, args.save_every) < 1 or args.seconds < 0:
         parser.error("Invalid limits.")
-    if args.rolling and args.command != "train":
-        parser.error("--rolling is available for train only.")
+    if (args.rolling or args.ppo_overrides) and args.command != "train":
+        parser.error("--rolling and --ppo-overrides are available for train only.")
     if args.previous and args.command != "evaluate":
         parser.error("--previous is available for evaluate only.")
     if args.checkpoint_profile and (args.command != "record" or not args.checkpoint):

@@ -6,6 +6,7 @@ param(
     [int]$SaveEvery = 256,
     [string]$Out = 'runs/local-exploration',
     [string]$Checkpoint = 'starter/latest.zip',
+    [string]$PpoOverrides,
     [switch]$ChooseGame,
     [switch]$AllowExistingProfile
 )
@@ -72,6 +73,7 @@ try {
                    '--checkpoint', $Checkpoint, '--hours',
                    $Hours.ToString([Globalization.CultureInfo]::InvariantCulture),
                    '--chunk-steps', $ChunkSteps, '--save-every', $SaveEvery)
+    if ($PpoOverrides) { $arguments += @('--ppo-overrides', $PpoOverrides) }
     if ($MaxSteps) { $arguments += @('--max-steps', $MaxSteps) }
     if ($AllowExistingProfile) { $arguments += '--allow-existing-profile' }
     & $python @arguments
