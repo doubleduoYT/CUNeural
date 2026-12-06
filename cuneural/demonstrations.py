@@ -18,6 +18,49 @@ def pair(v):
     return isinstance(v,(list,tuple)) and len(v)==2 and all(type(x) in (float,int) and math.isfinite(x) for x in v)
 
 
+class DemoContinuity:
+    """Reject boundary-crossing labels, but resume after two stable intervals.
+
+    The game can move the body hundreds of units during pod/scene transitions.
+    A discontinuity is not death. Start a new observation segment instead of
+    joining unrelated positions, image stacks, or navigation memories.
+    """
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.previous=None
+        self.stable=0
+
+    def advance(self,after,valid):
+        if not valid or not isinstance(after,dict):
+            self.reset()
+            return False,"capture_or_readiness"
+        p=(after.get("pos_x"),after.get("pos_y"))
+        ident=after.get("depth_identity")
+        now=after.get("bridge_realtime")
+        if not pair(p) or not ident or type(now) not in (int,float) or not math.isfinite(now):
+            self.reset()
+            return False,"missing_observation"
+        before=self.previous
+        self.previous=after
+        if before is None:
+            return False,None
+        dt=now-before["bridge_realtime"]
+        if before.get("depth_identity")!=ident:
+            reason="body_or_scene_changed"
+        elif math.dist(p,(before["pos_x"],before["pos_y"]))>120:
+            reason="position_discontinuity"
+        elif not .05<=dt<=3.0:
+            reason="observation_gap"
+        else:
+            self.stable=min(3,self.stable+1)
+            return self.stable>=3,None
+        # This valid observation is the first observation of a new segment.
+        self.stable=0
+        return False,reason
+
+
 def label_interval(before,after,cfg,tick,elapsed):
     """Return (action, supervised heads), or None for ambiguous intervals."""
     d=after.get("demo_input")
