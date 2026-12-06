@@ -46,6 +46,15 @@ class StaminaControl:
             return None
         return v/self.maximum
 
+    def exertion_proxy(self,s):
+        f=self.fraction(s)
+        if f is None: return None
+        if f<=.15: return "totally_exhausted"
+        if f<.35: return "highly_exerted"
+        if f<.50: return "exerted"
+        if f<.70: return "slightly_exerted"
+        return "none"
+
     def observe(self,s):
         f=self.fraction(s)
         if f is None:
