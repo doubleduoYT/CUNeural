@@ -57,7 +57,7 @@ def prepare_game_profile(out, allow_existing):
         if profile.exists():
             shutil.copytree(profile, backup / "LocalLow")
         if has_registry:
-            subprocess.run(["reg.exe", "export", "HKCU" + chr(92) + registry, str(backup / "preferences.reg")],
+            subprocess.run(["reg.exe", "export", "HKCU\\" + registry, str(backup / "preferences.reg")],
                            check=True, stdout=subprocess.DEVNULL)
         print(f"Backed up existing C:U data: {backup}", flush=True)
     marker.write_text(json.dumps(str(profile)), encoding="utf-8")
@@ -90,8 +90,18 @@ def train_chunk(exe, out, checkpoint, steps, deadline, save_every, device):
             "--out", str(out), "--checkpoint", str(checkpoint), "--device", device,
             "--steps", str(steps), "--seconds", str(max(0.01, remaining - 5)), "--save-every", str(save_every),
         ]
-        subprocess.run(command, cwd=ROOT, env={**os.environ, "CUNEURAL_GAME_PID": str(game.pid)},
-                       timeout=remaining, check=True)
+        try:
+            subprocess.run(command, cwd=ROOT, env={**os.environ, "CUNEURAL_GAME_PID": str(game.pid)},
+                           timeout=remaining, check=True)
+        except (KeyboardInterrupt, subprocess.TimeoutExpired):
+            # A forcibly stopped worker cannot finish its own input cleanup.
+            import pyautogui
+
+            pyautogui.FAILSAFE = False
+            for key in ("a", "d", "space", "esc"):
+                pyautogui.keyUp(key, _pause=False)
+            pyautogui.mouseUp(button="left", _pause=False)
+            raise
     finally:
         if game.poll() is None:
             game.terminate()
