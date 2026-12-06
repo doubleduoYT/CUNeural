@@ -16,3 +16,12 @@ openssl enc -aes-256-cbc -pbkdf2 -salt -in "$tmp/private.tgz" -out private_diagn
 openssl pkeyutl -encrypt -pubin -inkey "$pub" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 \
   -in "$tmp/key.bin" -out private_diagnostics.key.enc
 ls -la private_diagnostics.*
+# Optional: also print the (encrypted, unreadable without the private key) blobs to the job
+# log as base64, for readers whose network cannot reach the artifact blob storage.
+if [ "${PRINT_ENCRYPTED:-0}" = 1 ]; then
+  for f in private_diagnostics.key.enc private_diagnostics.tgz.enc; do
+    echo "ENCB64-BEGIN $f $(wc -c < "$f")"
+    base64 -w 4000 "$f" | sed "s/^/ENCB64 $f /"
+    echo "ENCB64-END $f"
+  done
+fi

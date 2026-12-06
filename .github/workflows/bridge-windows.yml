@@ -8,7 +8,7 @@ name: bridge-windows
 on:
   push:
     branches: [claude/runtime-probe]
-    paths: [.github/workflows/bridge-windows.yml, mod/**, scripts/windows_bridge_probe.py]
+    paths: [.github/workflows/bridge-windows.yml, mod/**, scripts/windows_bridge_probe.py, scripts/encrypt_private.sh]
   workflow_dispatch:
 
 permissions:
@@ -93,6 +93,8 @@ jobs:
       - name: Encrypt private diagnostics
         if: always()
         shell: bash
+        env:
+          PRINT_ENCRYPTED: "1"
         run: bash scripts/encrypt_private.sh runs/winbridge "$GITHUB_WORKSPACE/configs/keys/private_diagnostics_pub.pem"
       - name: Upload redacted report + encrypted private diagnostics
         if: always()
