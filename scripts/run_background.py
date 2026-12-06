@@ -203,12 +203,17 @@ def main():
     from cuneural.water_safety import WaterSafety, WATER_FIELDS, WATER_FEATURES
     from cuneural.adaptive_navigation import Navigator, FEATURES as NAV_FEATURES
     from cuneural.adaptive_features import AdaptiveExtractor
+    from cuneural.actions import ActionConfig, decode
+    from cuneural.demonstrations import DemoWriter, label_interval, load_chunks, offline_model, behavior_clone, adaptive_kwargs
     from gymnasium import spaces
     from scripts.run_survival import load_config, make_model
     from stable_baselines3.common.callbacks import BaseCallback
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--virtual-focus", action="store_true", help="Opt in to game-input-local focus emulation; real focus measurement unchanged")
+    parser.add_argument("--record-demo",action="store_true",help="Capture focused manual gameplay only; no virtual input")
+    parser.add_argument("--imitate-demo",action="append",default=[],metavar="DIRECTORY",help="Offline behavior cloning from private demonstration folders")
+    parser.add_argument("--bc-epochs",type=int,default=5,choices=range(1,21))
     parser.add_argument("--adaptive-navigation", action="store_true", help="Experimental spatial memory, route planning and dedicated hybrid feature extractor")
     parser.add_argument("--structured-survival", action="store_true", help="Experimental hybrid policy: structured body/terrain observations, stamina/rest control and useful-mining rewards")
     parser.add_argument("--water-signal", choices=("auto","off",*WATER_FIELDS),default="auto",help="Tentative water candidate mapping; inspect dry/wet samples before relying on it")
@@ -224,6 +229,10 @@ def main():
     parser.add_argument("--navigation-first", type=int, default=0, help="Depth mode: limit UI actions during the first N cumulative steps; 0 keeps all actions available.")
     parser.add_argument("--keep-checkpoints", type=int, default=3, choices=(2,3,5,10))
     args = parser.parse_args()
+    if args.record_demo or args.imitate_demo:
+        if (args.record_demo and args.imitate_demo) or args.train or (args.record_demo and args.model):
+            parser.error("Record, offline imitation and live PPO are separate modes")
+        args.adaptive_navigation = True
     if args.adaptive_navigation:
         args.structured_survival = True
     if args.structured_survival:
@@ -286,16 +295,52 @@ def main():
         meta = json.loads(Path(args.model).with_suffix(".profile.json").read_text())
         if meta.get("profile") != profile or meta.get("schema") != schema:
             parser.error("Checkpoint profile mismatch. Use a new model or matching configuration.")
+    if args.imitate_demo:
+        from sb3_contrib import MaskablePPO
+        ac=ActionConfig.from_dict(cfg["actions"])
+        size,stack=cfg.get("frame_size",84),cfg.get("stack",4)
+        spec=spaces.Dict({"image":spaces.Box(0,255,(stack+3,size,size),dtype=np.uint8),
+            "state":spaces.Box(-1.,1.,(STATE_SIZE+WATER_FEATURES+NAV_FEATURES,),dtype=np.float32),
+            "terrain":spaces.Box(0.,1.,(TERRAIN_SIZE,),dtype=np.float32)})
+        paths=[]
+        for directory in args.imitate_demo:
+            paths.extend(load_chunks(directory,profile,ac,spec))
+        if len(paths)<2:
+            parser.error("Record at least two chunks of valid demonstrations (65+ samples) first")
+        device="cuda" if torch.cuda.is_available() else "cpu"
+        model=offline_model(ac,spec,device,args.rollout_steps,AdaptiveExtractor)
+        if args.model:
+            model=MaskablePPO.load(args.model,env=model.get_env(),device=device)
+        dest=Path.home()/"CUNeural"/"imitation-models"/time.strftime("%Y%m%d_%H%M%S")
+        dest.mkdir(parents=True,exist_ok=False)
+        emit(event="imitation_start",chunks=len(paths),epochs=args.bc_epochs,device=device)
+        behavior_clone(model,paths,spec,ac,args.bc_epochs,emit)
+        out=dest/"maskable_adaptive_bc"
+        pending=dest/"pending.zip"
+        model.save(pending)
+        os.replace(pending,out.with_suffix(".zip"))
+        out.with_suffix(".profile.json").write_text(json.dumps({"schema":schema,"profile":profile,
+            "steps":model.num_timesteps,"updates":model._n_updates,
+            "terrain_effort":meta.get("terrain_effort",{}) if args.model else {},
+            "imitation_chunks":len(paths),"imitation_epochs":args.bc_epochs}),encoding="utf-8")
+        emit(event="imitation_complete",path=str(out.with_suffix(".zip")),
+             message="Offline behavior cloning complete; resume using --adaptive-navigation --train --model")
+        return
     port = cfg.get("bridge_port", 47800)
     with socket.socket() as sock:
         sock.settimeout(.3)
         if sock.connect_ex(("127.0.0.1", port)) == 0:
             raise RuntimeError("Close existing C:U instances first.")
-    print("This experimental mode does not use your desktop keyboard/mouse.")
-    print("Enter a normal expedition, walk out of the pod to open ground, then switch to another window.")
-    print("Alt+Tab once to hand over control; subsequent focus changes are allowed. Do not minimize the game.")
+    if args.record_demo:
+        print("MANUAL RECORDING: enter a normal expedition and play yourself. Only allowlisted C:U controls and game observations are recorded, locally.")
+        print("Recording pauses on focus loss. Pause/menu or loss of expedition readiness ends this session.")
+    else:
+        print("This experimental mode does not use your desktop keyboard/mouse.")
+        print("Enter a normal expedition, walk out of the pod to open ground, then switch to another window.")
+        print("Alt+Tab once to hand over control; subsequent focus changes are allowed. Do not minimize the game.")
     print("Stop: Pause/Break, Ctrl+Shift+X, or Ctrl+C in this console.")
-    if input("Type YES to launch: ").strip() != "YES":
+    consent="RECORD" if args.record_demo else "YES"
+    if input(f"Type {consent} to launch: ").strip() != consent:
         return
     run = ROOT / "runs" / ("background_" + time.strftime("%Y%m%d_%H%M%S"))
     run.mkdir(parents=True, exist_ok=False)
@@ -348,7 +393,8 @@ def main():
         proc = subprocess.Popen([str(game), "-screen-fullscreen", "0", "-screen-width", "1024",
                                  "-screen-height", "768"], cwd=game.parent,
                                 env=dict(os.environ, CUNEURAL_BG_DIR=str(temp), CUNEURAL_BRIDGE_PORT=str(port),
-                                         CUNEURAL_BG_VIRTUAL_FOCUS="1" if args.virtual_focus else "0"))
+                                         CUNEURAL_BG_VIRTUAL_FOCUS="1" if args.virtual_focus and not args.record_demo else "0",
+                                         CUNEURAL_DEMO="1" if args.record_demo else "0"))
         ch.game_alive = lambda: proc.poll() is None
         bridge = BridgeClient(port=port, timeout=10)
         deadline = time.monotonic() + 300
@@ -389,10 +435,11 @@ def main():
                           "runInBackground": response.get("runInBackground")}
                 reason = readiness(response)
                 if reason is None:
-                    if response.get("focused") is False:
-                        emit(event="phase", phase="background_ready", **status)
+                    if response.get("focused") is bool(args.record_demo):
+                        emit(event="phase", phase="manual_ready" if args.record_demo else "background_ready", **status)
                         break
-                    reason = "expedition ready: walk to open ground, then Alt+Tab; do not minimize"
+                    reason = ("expedition ready: focus the game to record" if args.record_demo else
+                              "expedition ready: walk to open ground, then Alt+Tab; do not minimize")
             except Exception as exc:
                 reason = "bridge get_state: " + type(exc).__name__ + ": " + str(exc)[:200]
                 bridge.close()
@@ -408,59 +455,61 @@ def main():
         emit(event="capture_result", frame=first["frame"], size=first.get("capture_size"), focused=first.get("focused"))
         # Initial Alt+Tab authorizes the handoff. Later focus changes are
         # diagnostic only: this channel never injects desktop input.
-        emit(event="focus_policy",initial_capture_focused=first.get("focused"),policy="game_local_input_any_focus")
-        verified_moves = set()
-        previous_frame = first["frame"]
-        before_idle, _ = state()
-        _, idle = ch.action("none", 0, .5, .5, 1.0)
-        after_idle, _ = state()
-        emit(event="idle_baseline", dx=round(after_idle["pos_x"]-before_idle["pos_x"], 4),
-             dy=round(after_idle["pos_y"]-before_idle["pos_y"], 4), frame=idle["frame"])
-        previous_frame = idle["frame"]
-        # Start with the direction that previously worked on the owner's PC,
-        # then reverse on the newly accessible ground. Retry boundedly; do not
-        # mistake a blocked direction or missed render interval for a policy bug.
-        for attempt, move in enumerate(("right", "left", "left", "right", "right", "left"), 1):
-            if verified_moves == {"left", "right"}:
-                break
-            before, head = state()
-            focused_before = head.get("focused")
-            emit(event="phase", phase="virtual_input_probe", move=move, attempt=attempt)
-            start_frame = head.get("frame")
-            _, result = ch.action(move, 0, .5, .5, 1.0 if args.structured_survival else 2.5)
-            after, head = state()
-            dx = after["pos_x"] - before["pos_x"]
-            advanced = result["frame"] > previous_frame
-            previous_frame = result["frame"]
-            expected = dx < -.05 if move == "left" else dx > .05
-            reads = (result.get("key_reads") or 0) + (result.get("axis_reads") or 0)
-            continuous = math.hypot(dx, after["pos_y"]-before["pos_y"]) <= 120
-            same_body = before.get("depth_identity") == after.get("depth_identity")
-            verified = advanced and continuous and same_body and reads > 0 and expected
-            background_observed = (focused_before is False and result.get("focused") is False and head.get("focused") is False)
-            if verified:
-                verified_moves.add(move)
-            emit(event="background_probe", move=move, attempt=attempt, dx=round(dx, 4),
-                 dy=round(after["pos_y"]-before["pos_y"], 4),
-                 key_reads=result.get("key_reads"), axis_reads=result.get("axis_reads"),
-                 focus_reads=result.get("focus_reads"), grounded=after.get("grounded"),
-                 consciousness=after.get("consciousness"),
-                 frames_elapsed=result["frame"]-start_frame if isinstance(start_frame, int) else None,
-                 active_frames=result.get("active_frames"), action_started=result.get("action_started"),
-                 frame_advanced=advanced, focused=result.get("focused"),
-                 focused_before=focused_before, focused_after=head.get("focused"),
-                 background_observed=background_observed, verified=verified,
-                 verified_directions=sorted(verified_moves))
+        previous_frame=first["frame"]
+        if not args.record_demo:
+            emit(event="focus_policy",initial_capture_focused=first.get("focused"),policy="game_local_input_any_focus")
+            verified_moves = set()
+            previous_frame = first["frame"]
+            before_idle, _ = state()
+            _, idle = ch.action("none", 0, .5, .5, 1.0)
+            after_idle, _ = state()
+            emit(event="idle_baseline", dx=round(after_idle["pos_x"]-before_idle["pos_x"], 4),
+                 dy=round(after_idle["pos_y"]-before_idle["pos_y"], 4), frame=idle["frame"])
+            previous_frame = idle["frame"]
+            # Start with the direction that previously worked on the owner's PC,
+            # then reverse on the newly accessible ground. Retry boundedly; do not
+            # mistake a blocked direction or missed render interval for a policy bug.
+            for attempt, move in enumerate(("right", "left", "left", "right", "right", "left"), 1):
+                if verified_moves == {"left", "right"}:
+                    break
+                before, head = state()
+                focused_before = head.get("focused")
+                emit(event="phase", phase="virtual_input_probe", move=move, attempt=attempt)
+                start_frame = head.get("frame")
+                _, result = ch.action(move, 0, .5, .5, 1.0 if args.structured_survival else 2.5)
+                after, head = state()
+                dx = after["pos_x"] - before["pos_x"]
+                advanced = result["frame"] > previous_frame
+                previous_frame = result["frame"]
+                expected = dx < -.05 if move == "left" else dx > .05
+                reads = (result.get("key_reads") or 0) + (result.get("axis_reads") or 0)
+                continuous = math.hypot(dx, after["pos_y"]-before["pos_y"]) <= 120
+                same_body = before.get("depth_identity") == after.get("depth_identity")
+                verified = advanced and continuous and same_body and reads > 0 and expected
+                background_observed = (focused_before is False and result.get("focused") is False and head.get("focused") is False)
+                if verified:
+                    verified_moves.add(move)
+                emit(event="background_probe", move=move, attempt=attempt, dx=round(dx, 4),
+                     dy=round(after["pos_y"]-before["pos_y"], 4),
+                     key_reads=result.get("key_reads"), axis_reads=result.get("axis_reads"),
+                     focus_reads=result.get("focus_reads"), grounded=after.get("grounded"),
+                     consciousness=after.get("consciousness"),
+                     frames_elapsed=result["frame"]-start_frame if isinstance(start_frame, int) else None,
+                     active_frames=result.get("active_frames"), action_started=result.get("action_started"),
+                     frame_advanced=advanced, focused=result.get("focused"),
+                     focused_before=focused_before, focused_after=head.get("focused"),
+                     background_observed=background_observed, verified=verified,
+                     verified_directions=sorted(verified_moves))
+                if verified_moves != {"left", "right"}:
+                    # A neutral interval avoids counting momentum from the previous
+                    # direction as successful movement in the next one.
+                    _, neutral = ch.action("none", 0, .5, .5, .75)
+                    previous_frame = neutral["frame"]
             if verified_moves != {"left", "right"}:
-                # A neutral interval avoids counting momentum from the previous
-                # direction as successful movement in the next one.
-                _, neutral = ch.action("none", 0, .5, .5, .75)
-                previous_frame = neutral["frame"]
-        if verified_moves != {"left", "right"}:
-            raise RuntimeError("Bounded probe finished; verified directions: " + str(sorted(verified_moves)) + ". No training started.")
-        emit(event="probe_pass", scope="game-local bidirectional movement and in-game screenshot; focus independent")
-        if not args.train:
-            return
+                raise RuntimeError("Bounded probe finished; verified directions: " + str(sorted(verified_moves)) + ". No training started.")
+            emit(event="probe_pass", scope="game-local bidirectional movement and in-game screenshot; focus independent")
+            if not args.train:
+                return
         frontier, terrain_memory = DepthFrontier(), TerrainMemory()
         if args.depth_survival and args.model:
             terrain_memory.load_effort(meta.get("terrain_effort"))
@@ -691,7 +740,8 @@ def main():
             class CheckpointPPO(MaskablePPO):
                 def train(self):
                     super().train()
-                    prefix = "maskable_structured_" if args.structured_survival else "maskable_depth_"
+                    prefix = ("maskable_adaptive_" if args.adaptive_navigation else
+                              "maskable_structured_" if args.structured_survival else "maskable_depth_")
                     name = run / (prefix + str(self.num_timesteps))
                     tmp = run / (prefix + "pending.zip")
                     self.save(tmp)
@@ -717,10 +767,7 @@ def main():
             if args.model:
                 model = CheckpointPPO.load(args.model, env=env, device=device)
             else:
-                kwargs = ({"policy_kwargs":{"features_extractor_class":AdaptiveExtractor,
-                    "net_arch":{"pi":[128,128],"vf":[128,128]}},
-                    "gamma":.995,"gae_lambda":.95,"n_epochs":5,"target_kl":.025}
-                    if args.adaptive_navigation else {})
+                kwargs = adaptive_kwargs(AdaptiveExtractor) if args.adaptive_navigation else {}
                 model = CheckpointPPO("MultiInputPolicy" if args.structured_survival else "CnnPolicy",env,n_steps=args.rollout_steps,
                     batch_size=min(32,args.rollout_steps),learning_rate=2.5e-4,
                     ent_coef=.01,seed=0,device=device,verbose=0,**kwargs)
