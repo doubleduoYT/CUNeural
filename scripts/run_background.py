@@ -201,12 +201,15 @@ def main():
     from cuneural.terrain_memory import TerrainMemory, material_map, local_mining_candidates
     from cuneural.structured_survival import StaminaControl, observations, STATE_SIZE, TERRAIN_SIZE, BODY_FIELDS
     from cuneural.water_safety import WaterSafety, WATER_FIELDS, WATER_FEATURES
+    from cuneural.adaptive_navigation import Navigator, FEATURES as NAV_FEATURES
+    from cuneural.adaptive_features import AdaptiveExtractor
     from gymnasium import spaces
     from scripts.run_survival import load_config, make_model
     from stable_baselines3.common.callbacks import BaseCallback
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--virtual-focus", action="store_true", help="Opt in to game-input-local focus emulation; real focus measurement unchanged")
+    parser.add_argument("--adaptive-navigation", action="store_true", help="Experimental spatial memory, route planning and dedicated hybrid feature extractor")
     parser.add_argument("--structured-survival", action="store_true", help="Experimental hybrid policy: structured body/terrain observations, stamina/rest control and useful-mining rewards")
     parser.add_argument("--water-signal", choices=("auto","off",*WATER_FIELDS),default="auto",help="Tentative water candidate mapping; inspect dry/wet samples before relying on it")
     parser.add_argument("--stamina-max", type=float, choices=(1.,100.), default=100., help="Experimental bridge stamina scale; verify on v1.0.1")
@@ -221,6 +224,8 @@ def main():
     parser.add_argument("--navigation-first", type=int, default=0, help="Depth mode: limit UI actions during the first N cumulative steps; 0 keeps all actions available.")
     parser.add_argument("--keep-checkpoints", type=int, default=3, choices=(2,3,5,10))
     args = parser.parse_args()
+    if args.adaptive_navigation:
+        args.structured_survival = True
     if args.structured_survival:
         args.depth_survival = True
     if args.state_json and not args.structured_survival:
@@ -268,10 +273,12 @@ def main():
         cfg["actions"]["verified_mouse"].append("right_drag")
         cfg["reward"].setdefault("weights", {}).update(novelty=.04, escape=.12)
         cfg["reward"]["max_step_dist"] = 120.0
-    schema = "structured-v2" if args.structured_survival else "depth-v3"
+    schema = "adaptive-v1" if args.adaptive_navigation else ("structured-v2" if args.structured_survival else "depth-v3")
     if args.structured_survival:
         cfg["structured_stamina_max"] = args.stamina_max
         cfg["structured_water_signal"] = args.water_signal
+        if args.adaptive_navigation:
+            cfg["adaptive_navigation"] = True
         cfg["reward"]["weights"]["mining"] = .05
     cfg["episode_steps"] = max(600, args.steps + 512)
     profile = hashlib.sha256(json.dumps({k:v for k,v in cfg.items() if k!="episode_steps"},sort_keys=True).encode()).hexdigest()
@@ -461,6 +468,7 @@ def main():
         origin = None
         stamina = StaminaControl(args.stamina_max)
         water = WaterSafety(args.water_signal)
+        navigator = Navigator()
         shaping = {"depth": 0., "escape": 0., "stamina": {}, "water": {}}
         def local_snapshot():
             if not args.state_json:
@@ -473,7 +481,8 @@ def main():
                 exertion_proxy=stamina.exertion_proxy(latest),
                 water_candidates=latest.get("water_candidates"),water_candidate=water.wet,
                 water_seconds=water.seconds,oxygen_risk=water.oxygen_risk,
-                observed_effort=terrain_memory.export_effort())
+                observed_effort=terrain_memory.export_effort(),
+                navigation=navigator.diagnostic() if args.adaptive_navigation else None)
             try:
                 tmp=run/"state_latest.tmp"
                 tmp.write_text(json.dumps(data,ensure_ascii=False,default=str),encoding="utf-8")
@@ -505,6 +514,8 @@ def main():
                     for index, key in enumerate(self.action_cfg.keys,1):
                         if key not in ("w","s"):
                             mask[offsets[5]+index] = False
+                if args.adaptive_navigation:
+                    mask = navigator.mask(mask,self.action_cfg,latest,terrain_memory,navigation)
                 if args.structured_survival:
                     local_targets = bool(candidates) if navigation and material_map(latest) else None
                     if water.wet is True or water.oxygen_risk:
@@ -517,7 +528,7 @@ def main():
                 n, h, w = self.observation_space.shape
                 self.image_space = spaces.Box(0, 255, (n+3,h,w), dtype=np.uint8)
                 self.observation_space = (spaces.Dict({"image":self.image_space,
-                    "state":spaces.Box(-1.,1.,(STATE_SIZE+WATER_FEATURES,),dtype=np.float32),
+                    "state":spaces.Box(-1.,1.,(STATE_SIZE+WATER_FEATURES+(NAV_FEATURES if args.adaptive_navigation else 0),),dtype=np.float32),
                     "terrain":spaces.Box(0.,1.,(TERRAIN_SIZE,),dtype=np.float32)})
                     if args.structured_survival else self.image_space)
             def _observe(self, frame):
@@ -551,7 +562,10 @@ def main():
                 image=np.concatenate((pixels,extra),axis=0)
                 if args.structured_survival:
                     state_vec,terrain_vec=observations(latest,terrain_memory,stamina,origin)
-                    return {"image":image,"state":np.concatenate((state_vec,water.features())),"terrain":terrain_vec}
+                    parts=[state_vec,water.features()]
+                    if args.adaptive_navigation:
+                        parts.append(navigator.features(latest))
+                    return {"image":image,"state":np.concatenate(parts),"terrain":terrain_vec}
                 return image
             def step(self, action):
                 obs, reward, term, trunc, info = super().step(action)
@@ -564,6 +578,8 @@ def main():
                         comp.update(stamina=feedback["stamina_reward"],exertion=feedback["exertion_cost"],
                             water=hazard["water_cost"],oxygen=hazard["oxygen_cost"],
                             injury=hazard["injury_cost"],fall_risk=hazard["fall_cost"])
+                        if args.adaptive_navigation:
+                            comp["navigation_repeat"]=shaping.get("navigation",0.)
                         if hazard["water_before"] is True or hazard["water_after"] is True:
                             # Survival takes precedence over depth or mining while wet.
                             comp["depth"]=comp["mining"]=comp["novelty"]=0.
@@ -595,6 +611,10 @@ def main():
                     origin=(last["pos_x"],last["pos_y"])
                     stamina.observe(last)
                     water.observe(last)
+                    if args.adaptive_navigation:
+                        navigator.observe(last)
+                        navigator.plan(last,env.action_cfg,terrain_memory,water,stamina)
+                        emit(event="navigation_ready",**navigator.diagnostic())
                     emit(event="water_signal_ready",candidate=water.wet,signal=args.water_signal,
                         available=[k for k,v in (last.get("water_candidates") or {}).items() if type(v) is bool],verified=False)
                     emit(event="structured_ready",stamina_raw=last.get("stamina"),
@@ -647,6 +667,11 @@ def main():
                     elapsed=tb-ta if type(ta) in (float,int) and type(tb) in (float,int) else seconds
                     hazard=water.feedback(prior,after,d,elapsed)
                     shaping["water"]=hazard
+                    if args.adaptive_navigation:
+                        shaping["navigation"]=navigator.feedback(prior,after,d,removed)
+                        navigator.observe(after)
+                        navigator.plan(after,env.action_cfg,terrain_memory,water,stamina)
+                        emit(event="navigation_progress",**navigator.diagnostic())
                     after["terrain_removed_delta"]=feedback["mining_credit"]
                     emit(event="water_progress",**hazard)
                     emit(event="survival_progress",exertion_proxy=stamina.exertion_proxy(after),**feedback)
@@ -692,9 +717,13 @@ def main():
             if args.model:
                 model = CheckpointPPO.load(args.model, env=env, device=device)
             else:
+                kwargs = ({"policy_kwargs":{"features_extractor_class":AdaptiveExtractor,
+                    "net_arch":{"pi":[128,128],"vf":[128,128]}},
+                    "gamma":.995,"gae_lambda":.95,"n_epochs":5,"target_kl":.025}
+                    if args.adaptive_navigation else {})
                 model = CheckpointPPO("MultiInputPolicy" if args.structured_survival else "CnnPolicy",env,n_steps=args.rollout_steps,
                     batch_size=min(32,args.rollout_steps),learning_rate=2.5e-4,
-                    ent_coef=.01,seed=0,device=device,verbose=0)
+                    ent_coef=.01,seed=0,device=device,verbose=0,**kwargs)
         else:
             model = make_model("maskable", env, device, 0, args.model)
         initial_updates = model._n_updates
