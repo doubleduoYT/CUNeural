@@ -1,0 +1,118 @@
+# Bridge v0.1 diagnostic on the Windows route that works (Codex, main: run 47555751419).
+# The game runs natively; BepInEx 5 + the CUNeural bridge are installed into the
+# runner-local copy only. Public output is redacted; raw state is uploaded only
+# encrypted (docs/runtime/private-diagnostics.md). Standard GitHub-hosted runners
+# are free for public repositories.
+name: bridge-windows
+
+on:
+  push:
+    branches: [claude/survival-upgrade]
+    paths: [.github/workflows/bridge-windows.yml, mod/**, scripts/windows_*_probe.py, scripts/encrypt_private.sh]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bridge-windows
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      BEPINEX_URL: https://github.com/BepInEx/BepInEx/releases/download/v5.4.23.2/BepInEx_win_x64_5.4.23.2.zip
+      BEPINEX_SHA256: f752ce4e838f4c305b9da1404b6745f2cff23b8bfd494f79f0c84d0a01f59b46
+      GAME_SHA256: 06864e335eed2cf8dc7faa7eee577297303b800f1e2b51e54bdfe1891744b431
+      PYTHONPATH: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install Python deps
+        run: python -m pip install -q numpy mss pyautogui gdown pillow "opencv-python-headless>=4.10,<5" dnfile
+      - name: Fetch private game (secret URL, sha256-verified, outside the workspace)
+        shell: bash
+        env:
+          CU_GAME_URL: ${{ secrets.CU_GAME_URL }}
+        run: |
+          set -euo pipefail
+          [ -n "${CU_GAME_URL:-}" ] || { echo "::error::CU_GAME_URL not set"; exit 1; }
+          dest="$RUNNER_TEMP/game"; mkdir -p "$dest"
+          python - <<'PY'
+          import gdown, os, re, sys
+          u = os.environ["CU_GAME_URL"]
+          m = re.search(r"/d/([A-Za-z0-9_-]{10,})", u) or re.search(r"[?&]id=([A-Za-z0-9_-]{10,})", u)
+          if not m: sys.exit("no Drive file id in CU_GAME_URL")
+          out = gdown.download(id=m.group(1), output=os.path.join(os.environ["RUNNER_TEMP"], "game.zip"), quiet=True)
+          sys.exit(0 if out else "download failed")
+          PY
+          echo "$GAME_SHA256  $RUNNER_TEMP/game.zip" | sha256sum -c -
+          python -c "import zipfile,os,sys; z=zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None; z.extractall(sys.argv[2])" "$RUNNER_TEMP/game.zip" "$dest"
+          rm -f "$RUNNER_TEMP/game.zip"
+          echo "CU_GAME_DIR=$dest/Casualties Unknown" >> "$GITHUB_ENV"
+      - name: Install BepInEx 5 + compile bridge (runner-local copy)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = "$env:RUNNER_TEMP\bep.zip"
+          Invoke-WebRequest $env:BEPINEX_URL -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() -ne $env:BEPINEX_SHA256) { throw 'BepInEx sha256 mismatch' }
+          Expand-Archive $zip -DestinationPath $env:CU_GAME_DIR -Force
+          # Some games destroy stray scene objects, including BepInEx's manager (then no plugin Update()).
+          New-Item -ItemType Directory -Force "$env:CU_GAME_DIR\BepInEx\config" | Out-Null
+          Set-Content "$env:CU_GAME_DIR\BepInEx\config\BepInEx.cfg" "[Chainloader]`r`nHideManagerGameObject = true`r`n"
+          $m = "$env:CU_GAME_DIR\CasualtiesUnknown_Data\Managed"
+          $core = "$env:CU_GAME_DIR\BepInEx\core"
+          New-Item -ItemType Directory -Force "$env:CU_GAME_DIR\BepInEx\plugins" | Out-Null
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $csc = Get-ChildItem "$vs\MSBuild" -Recurse -Filter csc.exe | Where-Object FullName -like '*Roslyn*' | Select-Object -First 1
+          if (-not $csc) { $csc = Get-Item "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" }
+          Write-Host "compiler: $($csc.FullName)"
+          & $csc.FullName /nologo /noconfig /nostdlib /target:library /langversion:7.3 `
+            "/r:$m\mscorlib.dll" "/r:$m\System.dll" "/r:$m\System.Core.dll" "/r:$m\netstandard.dll" `
+            "/r:$m\UnityEngine.dll" "/r:$m\UnityEngine.CoreModule.dll" "/r:$m\UnityEngine.InputLegacyModule.dll" "/r:$core\BepInEx.dll" "/r:$core\0Harmony.dll" `
+            "/out:$env:CU_GAME_DIR\BepInEx\plugins\CUNeuralBridge.dll" mod\CUNeuralBridge\Plugin.cs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-Item "$env:CU_GAME_DIR\BepInEx\plugins\CUNeuralBridge.dll" | Format-List Name, Length
+      - name: Private full type/field recon (names only; encrypted, never printed)
+        shell: bash
+        run: |
+          mkdir -p runs/winbridge/private
+          python scripts/recon_assemblies.py "$CU_GAME_DIR/CasualtiesUnknown_Data/Managed" --keywords "." \
+            --out runs/winbridge/private/recon_all.json > /dev/null
+          python -c "import json;r=json.load(open('runs/winbridge/private/recon_all.json'));print('types listed:', sum(len(a.get('matches',[])) for a in r['scanned']))"
+      - name: Controls probe on a real expedition (scripted inputs; redacted)
+        timeout-minutes: 15
+        env:
+          CUNEURAL_WATCH: Body,Limb,PlayerCamera,PreRunScript,TutorialHandler,Item
+        run: python scripts/windows_controls_probe.py --game "$env:CU_GAME_DIR\CasualtiesUnknown.exe" --out runs/winbridge
+      - name: BepInEx log (loader/plugin lines only)
+        if: always()
+        shell: bash
+        run: |
+          f="$CU_GAME_DIR/BepInEx/LogOutput.log"
+          [ -f "$f" ] || { echo "no BepInEx log"; exit 0; }
+          echo "lines: $(wc -l < "$f"), unity-log lines: $(grep -c 'Unity Log' "$f" || true)"
+          grep -E '^\[[A-Za-z]+ *: *(BepInEx|Preloader|CUNeural Bridge|HarmonyX)\]' "$f" | grep -v STALL | tail -n 30
+          mkdir -p runs/winbridge/private && cp "$f" runs/winbridge/private/bepinex.log
+      - name: Encrypt private diagnostics
+        if: always()
+        shell: bash
+        env:
+          PRINT_ENCRYPTED: "1"
+        run: bash scripts/encrypt_private.sh runs/winbridge "$GITHUB_WORKSPACE/configs/keys/private_diagnostics_pub.pem"
+      - name: Upload redacted report + encrypted private diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bridge-windows-${{ github.run_id }}
+          path: |
+            runs/winbridge/report.json
+            runs/winbridge/private_diagnostics.tgz.enc
+            runs/winbridge/private_diagnostics.key.enc
+          retention-days: 7
+          if-no-files-found: warn

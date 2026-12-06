@@ -1,0 +1,532 @@
+// CUNeural bridge plugin (BepInEx 5, Unity Mono). Original code; contains no game code.
+//
+// v0 goals: keep the game loop running without focus, prove the loop is alive,
+// and expose game state *by reflection* (no hard-coded game internals) over a
+// localhost TCP socket using JSON lines.
+//
+// Commands (one JSON-ish word per line, response is one JSON line):
+//   ping                -> {"ok":true,"frame":N,"time":T,"scene":"...","focused":b,"runInBackground":b,"timeScale":x}
+//   state               -> ping fields + "objects": {TypeName: {field: value, ...}} for watched types
+//   types               -> names of loaded MonoBehaviour types present in the scene (first 300)
+//
+// Watched types come from the CUNEURAL_WATCH env var (comma separated), default "Body,Limb,PlayerCamera,PreRunScript".
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
+using System.Reflection;
+using System.Text;
+using System.Threading;
+using BepInEx;
+using HarmonyLib;
+using UnityEngine;
+
+namespace CUNeural.Bridge
+{
+    [BepInPlugin("org.cuneural.bridge", "CUNeural Bridge", "0.1.0")]
+    public class Plugin : BaseUnityPlugin
+    {
+        class Request { public string Cmd; public string Reply; public volatile bool Cancelled; public ManualResetEvent Done = new ManualResetEvent(false); }
+
+        const int MaxClients = 4, MaxLine = 256, MaxQueue = 16;
+        static int _clients;
+
+        // v1 allowlist: our schema name -> game field read by reflection. Anything missing is
+        // reported as null (never guessed). Whether a signal is *verified* is decided outside
+        // the plugin, by recorded tests (docs/bridge/signals.md).
+        static readonly string[][] BodySignals = {
+            new[] { "grounded", "grounded" }, new[] { "consciousness", "consciousness" },
+            new[] { "brain_health", "brainHealth" }, new[] { "blood_volume", "bloodVolume" },
+            new[] { "blood_oxygen", "bloodOxygen" }, new[] { "shock", "shock" },
+            new[] { "pain_avg", "averagePain" }, new[] { "bleed_rate", "totalBleedSpeed" },
+            new[] { "internal_bleeding", "internalBleeding" }, new[] { "stamina", "stamina" },
+            new[] { "hunger", "hunger" }, new[] { "thirst", "thirst" }, new[] { "energy", "energy" },
+            new[] { "temperature", "temperature" }, new[] { "sickness", "sicknessAmount" },
+            new[] { "radiation", "radiationSickness" },
+        };
+        static readonly string[][] LimbSignals = {
+            new[] { "skin", "skinHealth" }, new[] { "muscle", "muscleHealth" }, new[] { "broken", "broken" },
+            new[] { "dislocated", "dislocated" }, new[] { "infected", "infected" },
+            new[] { "infection", "infectionAmount" }, new[] { "pain", "pain" }, new[] { "bleed", "bleedAmount" },
+            new[] { "dismembered", "dismembered" },
+        };
+
+        readonly Queue<Request> _queue = new Queue<Request>();
+        readonly object _lock = new object();
+        Thread _server;
+        volatile bool _running;
+        int _port = 47800;
+        string[] _watch = { "Body", "Limb", "PlayerCamera", "PreRunScript", "TutorialHandler" };
+        readonly Dictionary<string, Type> _types = new Dictionary<string, Type>();
+
+        void Awake()
+        {
+            Application.runInBackground = true;
+            var p = Environment.GetEnvironmentVariable("CUNEURAL_BRIDGE_PORT");
+            int parsed;
+            if (!string.IsNullOrEmpty(p) && int.TryParse(p, out parsed)) _port = parsed;
+            var w = Environment.GetEnvironmentVariable("CUNEURAL_WATCH");
+            if (!string.IsNullOrEmpty(w)) _watch = w.Split(',');
+            ResolveTypes();
+            _mainThreadId = Thread.CurrentThread.ManagedThreadId;
+            var trace = Environment.GetEnvironmentVariable("CUNEURAL_TRACE");
+            if (!string.IsNullOrEmpty(trace) && trace != "off") InstallTrace(trace);
+            _running = true;
+            _server = new Thread(Serve) { IsBackground = true, Name = "CUNeuralBridge" };
+            _server.Start();
+            Logger.LogInfo("CUNeural bridge starting on 127.0.0.1:" + _port + " (runInBackground=true, frame " + Time.frameCount + ")");
+        }
+
+        void ResolveTypes()
+        {
+            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                if (!asm.GetName().Name.StartsWith("Assembly-CSharp")) continue;
+                foreach (var name in _watch)
+                {
+                    var t = asm.GetType(name.Trim(), false);
+                    if (t != null) _types[name.Trim()] = t;
+                }
+            }
+        }
+
+        // Note: _running stays true here on purpose; if the game destroys the BepInEx manager
+        // object (use HideManagerGameObject=true), the network thread must still answer "alive".
+        void OnDestroy() { Logger.LogWarning("bridge component destroyed at frame " + Time.frameCount + " (Update will stop)"); }
+
+        // ---- stall tracer (diagnostics only; enabled with CUNEURAL_TRACE=lifecycle|all) ----------
+        // Records which game methods the main thread has entered but not exited. A watchdog
+        // thread logs that stack when Update() stops ticking. Output goes to the BepInEx log,
+        // which CI keeps private (encrypted), because it names game methods.
+        static int _mainThreadId;
+        static readonly MethodBase[] _stack = new MethodBase[512];
+        static volatile int _depth;
+        static long _enters;
+        static volatile int _ticks;
+        Thread _watchdog;
+
+        static readonly HashSet<string> Lifecycle = new HashSet<string> {
+            "Awake", "Start", "OnEnable", "Update", "LateUpdate", "FixedUpdate", "MoveNext" };
+
+        void InstallTrace(string mode)
+        {
+            var harmony = new Harmony("org.cuneural.bridge.trace");
+            var pre = new HarmonyMethod(typeof(Plugin).GetMethod("TraceEnter", BindingFlags.Static | BindingFlags.NonPublic));
+            var fin = new HarmonyMethod(typeof(Plugin).GetMethod("TraceExit", BindingFlags.Static | BindingFlags.NonPublic));
+            int ok = 0, failed = 0;
+            const BindingFlags F = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                if (asm.GetName().Name != "Assembly-CSharp") continue;
+                Type[] types;
+                try { types = asm.GetTypes(); } catch (ReflectionTypeLoadException e) { types = e.Types; }
+                foreach (var t in types)
+                {
+                    if (t == null || t.IsInterface || t.ContainsGenericParameters) continue;
+                    foreach (var m in t.GetMethods(F))
+                    {
+                        if (m.IsAbstract || m.ContainsGenericParameters || m.GetMethodBody() == null) continue;
+                        if (m.IsSpecialName) continue;  // property accessors / operators: hot and tiny
+                        if (mode == "lifecycle" && !Lifecycle.Contains(m.Name)) continue;
+                        try { harmony.Patch(m, prefix: pre, finalizer: fin); ok++; }
+                        catch { failed++; }
+                    }
+                }
+            }
+            Logger.LogInfo("trace installed: mode=" + mode + " patched=" + ok + " failed=" + failed);
+            _watchdog = new Thread(Watchdog) { IsBackground = true, Name = "CUNeuralWatchdog" };
+            _watchdog.Start();
+        }
+
+        static void TraceEnter(MethodBase __originalMethod)
+        {
+            if (Thread.CurrentThread.ManagedThreadId != _mainThreadId) return;
+            int d = _depth;
+            if (d < _stack.Length) _stack[d] = __originalMethod;
+            _depth = d + 1;
+            Interlocked.Increment(ref _enters);
+        }
+
+        static Exception TraceExit(Exception __exception)
+        {
+            if (Thread.CurrentThread.ManagedThreadId == _mainThreadId && _depth > 0) _depth--;
+            return __exception;
+        }
+
+        void Watchdog()
+        {
+            int lastTicks = -1, stalledFor = 0, reports = 0;
+            long lastEnters = 0;
+            while (_running && reports < 8)
+            {
+                Thread.Sleep(3000);
+                int t = _ticks;
+                long e = Interlocked.Read(ref _enters);
+                if (t == lastTicks) stalledFor += 3; else stalledFor = 0;
+                if (stalledFor >= 9 && stalledFor % 30 == 9)
+                {
+                    reports++;
+                    var sb = new StringBuilder();
+                    int d = _depth;
+                    sb.Append("STALL update_ticks=").Append(t).Append(" stalled_s=").Append(stalledFor)
+                      .Append(" depth=").Append(d).Append(" enters_delta_3s=").Append(e - lastEnters).Append(" stack:");
+                    for (int i = 0; i < Math.Min(d, _stack.Length); i++)
+                    {
+                        var m = _stack[i];
+                        sb.Append(" > ").Append(m == null ? "?" : m.DeclaringType.FullName + "." + m.Name);
+                    }
+                    Logger.LogWarning(sb.ToString());
+                }
+                lastTicks = t;
+                lastEnters = e;
+            }
+        }
+
+        // ---- network thread -------------------------------------------------
+        void Serve()
+        {
+            TcpListener listener = null;
+            try
+            {
+                listener = new TcpListener(IPAddress.Loopback, _port);
+                listener.Start();
+                Logger.LogInfo("bridge accept loop running on " + listener.LocalEndpoint);
+                while (_running)
+                {
+                    var client = listener.AcceptTcpClient();
+                    Logger.LogInfo("bridge client connected");
+                    var t = new Thread(() => Handle(client)) { IsBackground = true };
+                    t.Start();
+                }
+            }
+            catch (Exception e) { Logger.LogError("bridge server stopped: " + e); }
+            finally { if (listener != null) listener.Stop(); }
+        }
+
+        void Handle(TcpClient client)
+        {
+            if (Interlocked.Increment(ref _clients) > MaxClients)
+            {
+                Interlocked.Decrement(ref _clients);
+                client.Close();
+                return;
+            }
+            try { HandleInner(client); }
+            finally { Interlocked.Decrement(ref _clients); }
+        }
+
+        void HandleInner(TcpClient client)
+        {
+            client.ReceiveTimeout = 120000;
+            using (client)
+            using (var stream = client.GetStream())
+            {
+                var reader = new System.IO.StreamReader(stream, Encoding.UTF8);
+                var writer = new System.IO.StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true, NewLine = "\n" };
+                string line;
+                while (_running && (line = ReadLineCapped(reader)) != null)
+                {
+                    if (line.Length > MaxLine) { writer.WriteLine("{\"ok\":false,\"error\":\"line too long\"}"); break; }
+                    if (line.Trim() == "alive")
+                    {
+                        // Answered on the network thread, no Unity API: proves the plugin and socket
+                        // are alive even when the main thread / Update() is not.
+                        writer.WriteLine("{\"ok\":true,\"alive\":true,\"update_ticks\":" + _ticks + ",\"pending\":" + _queue.Count + "}");
+                        continue;
+                    }
+                    var req = new Request { Cmd = line.Trim() };
+                    lock (_lock)
+                    {
+                        if (_queue.Count >= MaxQueue) { req = null; }
+                        else _queue.Enqueue(req);
+                    }
+                    if (req == null) { writer.WriteLine("{\"ok\":false,\"error\":\"queue full\"}"); continue; }
+                    // Answered on the main thread in Update(); time out if the game loop is stalled.
+                    if (!req.Done.WaitOne(5000))
+                    {
+                        req.Cancelled = true;  // Update() drops it instead of answering late
+                        writer.WriteLine("{\"ok\":false,\"error\":\"main thread did not answer within 5s\"}");
+                        continue;
+                    }
+                    writer.WriteLine(req.Reply);
+                }
+            }
+        }
+
+        static string ReadLineCapped(System.IO.StreamReader r)
+        {
+            var sb = new StringBuilder();
+            int c;
+            while ((c = r.Read()) != -1)
+            {
+                if (c == '\n') return sb.ToString().TrimEnd('\r');
+                if (sb.Length <= MaxLine) sb.Append((char)c);  // keep reading; length check rejects it
+            }
+            return sb.Length > 0 ? sb.ToString() : null;
+        }
+
+        // ---- main thread ------------------------------------------------------
+        float _nextBeat;
+        int _beats;
+
+        // Per-frame accumulation between get_state calls, so short events (a jump at ~4 fps)
+        // are not missed by sampling.
+        Component _body;
+        float _nextBodyLookup, _accStartY, _accMaxY, _accMinY;
+        int _accFrames, _accAirFrames;
+        // frames in which Unity's legacy Input reported each key held (diagnostic: does input arrive?)
+        static readonly KeyCode[] WatchedKeys = { KeyCode.Space, KeyCode.W, KeyCode.UpArrow, KeyCode.A, KeyCode.D };
+        readonly int[] _keyFrames = new int[5];
+        bool _legacyInputBroken;
+        bool _accInit;
+
+        void Accumulate()
+        {
+            var bodyT = T("Body");
+            if (bodyT == null) return;
+            if (_body == null && Time.realtimeSinceStartup >= _nextBodyLookup)
+            {
+                _nextBodyLookup = Time.realtimeSinceStartup + 2f;
+                var all = UnityEngine.Object.FindObjectsOfType(bodyT);
+                _body = all.Length == 1 ? (Component)all[0] : null;
+            }
+            if (_body == null) return;
+            if (!_legacyInputBroken)
+            {
+                try { for (int i = 0; i < WatchedKeys.Length; i++) if (Input.GetKey(WatchedKeys[i])) _keyFrames[i]++; }
+                catch (Exception e) { _legacyInputBroken = true; Logger.LogWarning("legacy Input unavailable: " + e.GetType().Name); }
+            }
+            float y = _body.transform.position.y;
+            if (!_accInit) { _accStartY = _accMaxY = _accMinY = y; _accInit = true; }
+            _accMaxY = Math.Max(_accMaxY, y);
+            _accMinY = Math.Min(_accMinY, y);
+            _accFrames++;
+            var g = Read(_body, bodyT, "grounded");
+            if (g is bool && !(bool)g) _accAirFrames++;
+        }
+
+        void Update()
+        {
+            _ticks++;
+            Accumulate();
+            // Heartbeat in the BepInEx log: proves the Unity loop runs even if TCP does not.
+            if (_beats < 60 && Time.realtimeSinceStartup >= _nextBeat)
+            {
+                _nextBeat = Time.realtimeSinceStartup + 5f;
+                _beats++;
+                Logger.LogInfo("heartbeat frame=" + Time.frameCount + " realtime=" + Time.realtimeSinceStartup.ToString("F1")
+                               + " focused=" + Application.isFocused + " server_alive=" + (_server != null && _server.IsAlive));
+            }
+            while (true)
+            {
+                Request req;
+                lock (_lock) { if (_queue.Count == 0) break; req = _queue.Dequeue(); }
+                if (req.Cancelled) continue;
+                try { req.Reply = Dispatch(req.Cmd); }
+                catch (Exception e) { req.Reply = "{\"ok\":false,\"error\":" + Json.Str(e.GetType().Name + ": " + e.Message) + "}"; }
+                req.Done.Set();
+            }
+        }
+
+        string Dispatch(string cmd)
+        {
+            var sb = new StringBuilder();
+            sb.Append("{\"ok\":true,");
+            Header(sb);
+            if (cmd == "ping") { }
+            else if (cmd == "state") { sb.Append(",\"objects\":"); Objects(sb); }
+            else if (cmd == "types") { sb.Append(",\"types\":"); SceneTypes(sb); }
+            else if (cmd == "get_state") { sb.Append(",\"schema\":\"cuneural.state.v1-draft\",\"state\":"); State(sb); }
+            else return "{\"ok\":false,\"error\":" + Json.Str("unknown command " + cmd) + "}";
+            sb.Append("}");
+            return sb.ToString();
+        }
+
+        void Header(StringBuilder sb)
+        {
+            sb.Append("\"frame\":").Append(Time.frameCount)
+              .Append(",\"time\":").Append(Json.Num(Time.time))
+              .Append(",\"realtime\":").Append(Json.Num(Time.realtimeSinceStartup))
+              .Append(",\"timeScale\":").Append(Json.Num(Time.timeScale))
+              .Append(",\"focused\":").Append(Application.isFocused ? "true" : "false")
+              .Append(",\"runInBackground\":").Append(Application.runInBackground ? "true" : "false")
+              .Append(",\"scene\":").Append(Json.Str(UnityEngine.SceneManagement.SceneManager.GetActiveScene().name))
+              .Append(",\"watched_types_found\":").Append(_types.Count);
+        }
+
+        void Objects(StringBuilder sb)
+        {
+            sb.Append("{");
+            bool first = true;
+            foreach (var kv in _types)
+            {
+                var objs = UnityEngine.Object.FindObjectsOfType(kv.Value);
+                if (!first) sb.Append(",");
+                first = false;
+                sb.Append(Json.Str(kv.Key)).Append(":[");
+                int n = 0;
+                foreach (var o in objs)
+                {
+                    if (n >= 32) break;
+                    if (n++ > 0) sb.Append(",");
+                    Fields(sb, o, kv.Value);
+                }
+                sb.Append("]");
+            }
+            sb.Append("}");
+        }
+
+        static void Fields(StringBuilder sb, object o, Type t)
+        {
+            sb.Append("{");
+            bool first = true;
+            const BindingFlags F = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            foreach (var f in t.GetFields(F))
+            {
+                var ft = f.FieldType;
+                if (!(ft.IsPrimitive || ft.IsEnum || ft == typeof(string) || ft == typeof(Vector2) || ft == typeof(Vector3))) continue;
+                object v;
+                try { v = f.GetValue(o); } catch { continue; }
+                if (!first) sb.Append(",");
+                first = false;
+                sb.Append(Json.Str(f.Name)).Append(":").Append(Json.Val(v));
+            }
+            var mb = o as Component;
+            if (mb != null)
+            {
+                var p = mb.transform.position;
+                sb.Append(first ? "" : ",").Append("\"__name\":").Append(Json.Str(mb.gameObject.name))
+                  .Append(",\"__pos\":[").Append(Json.Num(p.x)).Append(",").Append(Json.Num(p.y)).Append("]");
+            }
+            sb.Append("}");
+        }
+
+        Type T(string name) { Type t; return _types.TryGetValue(name, out t) ? t : null; }
+
+        static object Read(object o, Type t, string field)
+        {
+            const BindingFlags F = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            var f = t.GetField(field, F);
+            if (f == null) return null;
+            try { return f.GetValue(o); } catch { return null; }
+        }
+
+        void State(StringBuilder sb)
+        {
+            var bodyT = T("Body");
+            var limbT = T("Limb");
+            var bodies = bodyT == null ? new UnityEngine.Object[0] : UnityEngine.Object.FindObjectsOfType(bodyT);
+            object forced = null;
+            var tutT = T("TutorialHandler");
+            if (tutT != null)
+            {
+                var tut = UnityEngine.Object.FindObjectsOfType(tutT);
+                forced = tut.Length == 0 ? (object)false : Read(tut[0], tutT, "forcePlayerAlive");
+            }
+            sb.Append("{\"context\":{\"forced_alive\":").Append(Json.Val(forced)).Append("}");
+            sb.Append(",\"player_found\":").Append(bodies.Length == 1 ? "true" : "false")
+              .Append(",\"n_bodies\":").Append(bodies.Length);
+            if (bodies.Length == 1)
+            {
+                var body = bodies[0];
+                var pos = ((Component)body).transform.position;
+                sb.Append(",\"pos_x\":").Append(Json.Num(pos.x)).Append(",\"pos_y\":").Append(Json.Num(pos.y));
+                // Screen mapping for mouse aiming: normalized, top-left origin (same as capture).
+                var cam = Camera.main;
+                if (cam != null && Screen.width > 0 && Screen.height > 0)
+                {
+                    var sp = cam.WorldToScreenPoint(pos);
+                    sb.Append(",\"player_screen\":[").Append(Json.Num(sp.x / Screen.width)).Append(",")
+                      .Append(Json.Num(1.0 - sp.y / Screen.height)).Append("]");
+                    var mp = Input.mousePosition;
+                    var mw = cam.ScreenToWorldPoint(new Vector3(mp.x, mp.y, -cam.transform.position.z));
+                    sb.Append(",\"cursor_screen\":[").Append(Json.Num(mp.x / Screen.width)).Append(",")
+                      .Append(Json.Num(1.0 - mp.y / Screen.height)).Append("]")
+                      .Append(",\"cursor_world\":[").Append(Json.Num(mw.x)).Append(",").Append(Json.Num(mw.y)).Append("]")
+                      .Append(",\"screen_px\":[").Append(Screen.width).Append(",").Append(Screen.height).Append("]");
+                }
+                else sb.Append(",\"player_screen\":null");
+                foreach (var s in BodySignals)
+                    sb.Append(",").Append(Json.Str(s[0])).Append(":").Append(Json.Val(Read(body, bodyT, s[1])));
+                sb.Append(",\"limbs\":[");
+                if (limbT != null)
+                {
+                    bool first = true;
+                    foreach (var limb in UnityEngine.Object.FindObjectsOfType(limbT))
+                    {
+                        if (!first) sb.Append(",");
+                        first = false;
+                        sb.Append("{\"name\":").Append(Json.Val(Read(limb, limbT, "fullName")));
+                        foreach (var s in LimbSignals)
+                            sb.Append(",").Append(Json.Str(s[0])).Append(":").Append(Json.Val(Read(limb, limbT, s[1])));
+                        sb.Append("}");
+                    }
+                }
+                sb.Append("]");
+                sb.Append(",\"since_last\":{\"frames\":").Append(_accFrames)
+                  .Append(",\"airborne_frames\":").Append(_accAirFrames)
+                  .Append(",\"max_rise\":").Append(_accInit ? Json.Num(_accMaxY - _accStartY) : "null")
+                  .Append(",\"max_drop\":").Append(_accInit ? Json.Num(_accStartY - _accMinY) : "null")
+                  .Append(",\"legacy_input\":").Append(_legacyInputBroken ? "null" : "{\"space\":" + _keyFrames[0] + ",\"w\":" + _keyFrames[1]
+                          + ",\"up\":" + _keyFrames[2] + ",\"a\":" + _keyFrames[3] + ",\"d\":" + _keyFrames[4] + "}")
+                  .Append("}");
+                for (int i = 0; i < _keyFrames.Length; i++) _keyFrames[i] = 0;
+                _accInit = false;
+                _accFrames = _accAirFrames = 0;
+            }
+            sb.Append("}");
+        }
+
+        static void SceneTypes(StringBuilder sb)
+        {
+            var seen = new HashSet<string>();
+            foreach (var mb in UnityEngine.Object.FindObjectsOfType<MonoBehaviour>())
+            {
+                if (mb == null) continue;
+                seen.Add(mb.GetType().FullName);
+                if (seen.Count >= 300) break;
+            }
+            sb.Append("[");
+            bool first = true;
+            foreach (var s in seen) { if (!first) sb.Append(","); first = false; sb.Append(Json.Str(s)); }
+            sb.Append("]");
+        }
+    }
+
+    static class Json
+    {
+        public static string Num(double d)
+        {
+            if (double.IsNaN(d) || double.IsInfinity(d)) return "null";
+            return d.ToString("R", CultureInfo.InvariantCulture);
+        }
+
+        public static string Str(string s)
+        {
+            if (s == null) return "null";
+            var sb = new StringBuilder("\"");
+            foreach (var c in s)
+            {
+                if (c == '"' || c == '\\') sb.Append('\\').Append(c);
+                else if (c < 0x20) sb.Append("\\u").Append(((int)c).ToString("x4"));
+                else sb.Append(c);
+            }
+            return sb.Append('"').ToString();
+        }
+
+        public static string Val(object v)
+        {
+            if (v == null) return "null";
+            if (v is bool) return (bool)v ? "true" : "false";
+            if (v is string) return Str((string)v);
+            if (v is Enum) return Str(v.ToString());
+            if (v is float) return Num((float)v);
+            if (v is double) return Num((double)v);
+            if (v is Vector2) { var q = (Vector2)v; return "[" + Num(q.x) + "," + Num(q.y) + "]"; }
+            if (v is Vector3) { var q = (Vector3)v; return "[" + Num(q.x) + "," + Num(q.y) + "," + Num(q.z) + "]"; }
+            if (v is IConvertible) return Num(Convert.ToDouble(v, CultureInfo.InvariantCulture));
+            return Str(v.ToString());
+        }
+    }
+}
