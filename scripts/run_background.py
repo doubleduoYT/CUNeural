@@ -2,6 +2,7 @@
 from __future__ import annotations
 import argparse
 import json
+import hashlib
 import math
 import os
 from pathlib import Path
@@ -41,11 +42,16 @@ def readiness(response):
     return None
 
 
+class GameExited(RuntimeError):
+    """The local game process ended, not necessarily death."""
+
+
 class Channel:
     def __init__(self, directory, stopped=lambda: False):
         self.dir = Path(directory)
         self.seq = 0
         self.stopped = stopped
+        self.game_alive = lambda: True
 
     def send(self, command):
         self.seq += 1
@@ -57,7 +63,7 @@ class Channel:
     def stop(self):
         self.send("stop")
 
-    def call(self, command, timeout=15):
+    def call(self, command, timeout=30):
         import cv2
         seq = self.send(command)
         deadline = time.monotonic() + timeout
@@ -66,6 +72,8 @@ class Channel:
         while time.monotonic() < deadline:
             if self.stopped():
                 raise KeyboardInterrupt
+            if not self.game_alive():
+                raise GameExited("Game process closed while awaiting action result.")
             if reply.exists():
                 data = json.loads(reply.read_text(encoding="utf-8"))
                 if data.get("ok") is not True or data.get("seq") != seq:
@@ -167,11 +175,12 @@ def main():
     parser.add_argument("--steps", type=int, default=256)
     parser.add_argument("--seconds", type=int, default=900)
     parser.add_argument("--model", default="")
+    parser.add_argument("--rollout-steps", type=int, default=32, choices=(32,64,128,256))
     args = parser.parse_args()
     if args.depth_survival:
         args.all_actions = True
-        if args.model:
-            parser.error("Depth-survival has a new observation/action shape; start a new model.")
+        if args.model and not Path(args.model).with_suffix(".profile.json").is_file():
+            parser.error("Depth resume requires a matching profile sidecar from this runner.")
     if not 1 <= args.steps <= 20000 or not 1 <= args.seconds <= 14400:
         parser.error("invalid limits")
     if args.model and not Path(args.model).is_file():
@@ -210,6 +219,11 @@ def main():
         cfg["reward"].setdefault("weights", {}).update(novelty=.04, escape=.12)
         cfg["reward"]["max_step_dist"] = 120.0
     cfg["episode_steps"] = max(600, args.steps + 512)
+    profile = hashlib.sha256(json.dumps({k:v for k,v in cfg.items() if k!="episode_steps"},sort_keys=True).encode()).hexdigest()
+    if args.depth_survival and args.model:
+        meta = json.loads(Path(args.model).with_suffix(".profile.json").read_text())
+        if meta.get("profile") != profile or meta.get("schema") != "depth-v3":
+            parser.error("Checkpoint profile mismatch. Use a new model or matching configuration.")
     port = cfg.get("bridge_port", 47800)
     with socket.socket() as sock:
         sock.settimeout(.3)
@@ -246,7 +260,14 @@ def main():
     ch = Channel(temp, stopped)
 
     def state():
-        response = bridge.call("get_state")
+        if proc is not None and proc.poll() is not None:
+            raise GameExited("Game process closed.")
+        try:
+            response = bridge.call("get_state")
+        except Exception:
+            if proc is not None and proc.poll() is not None:
+                raise GameExited("Game process closed during state query.")
+            raise
         s = response["state"]
         reason = readiness(response)
         if reason:
@@ -264,6 +285,7 @@ def main():
                                  "-screen-height", "768"], cwd=game.parent,
                                 env=dict(os.environ, CUNEURAL_BG_DIR=str(temp), CUNEURAL_BRIDGE_PORT=str(port),
                                          CUNEURAL_BG_VIRTUAL_FOCUS="1" if args.virtual_focus else "0"))
+        ch.game_alive = lambda: proc.poll() is None
         bridge = BridgeClient(port=port, timeout=10)
         deadline = time.monotonic() + 300
         ready = temp / "ready.json"
@@ -290,7 +312,7 @@ def main():
             if stopped():
                 raise KeyboardInterrupt
             if proc.poll() is not None:
-                raise RuntimeError("Game exited")
+                raise GameExited("Game process closed.")
             reason = None
             status = {}
             try:
@@ -348,7 +370,8 @@ def main():
             previous_frame = result["frame"]
             expected = dx < -.05 if move == "left" else dx > .05
             reads = (result.get("key_reads") or 0) + (result.get("axis_reads") or 0)
-            verified = advanced and result.get("focused") is False and head.get("focused") is False and reads > 0 and expected
+            continuous = math.hypot(dx, after["pos_y"]-before["pos_y"]) <= 120
+            verified = advanced and continuous and result.get("focused") is False and head.get("focused") is False and reads > 0 and expected
             if verified:
                 verified_moves.add(move)
             emit(event="background_probe", move=move, attempt=attempt, dx=round(dx, 4),
@@ -464,8 +487,32 @@ def main():
         backend.step = step_backend
         # Keep the bridge and screenshot data source independent of foreground desktop.
         emit(event="phase", phase="model_initializing")
-        model = make_model("maskable", env, "cuda" if torch.cuda.is_available() else "cpu", 0, args.model)
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+        if args.depth_survival:
+            from sb3_contrib import MaskablePPO
+            class CheckpointPPO(MaskablePPO):
+                def train(self):
+                    super().train()
+                    name = run / ("maskable_depth_" + str(self.num_timesteps))
+                    tmp = run / "maskable_depth_pending.zip"
+                    self.save(tmp)
+                    os.replace(tmp, name.with_suffix(".zip"))
+                    meta_tmp = name.with_suffix(".profile.tmp")
+                    meta_tmp.write_text(json.dumps({"schema":"depth-v3","profile":profile,
+                        "steps":self.num_timesteps,"updates":self._n_updates}),encoding="utf-8")
+                    os.replace(meta_tmp,name.with_suffix(".profile.json"))
+                    emit(event="checkpoint",path=str(name.with_suffix(".zip")),
+                        steps=self.num_timesteps,updates=self._n_updates)
+            if args.model:
+                model = CheckpointPPO.load(args.model, env=env, device=device)
+            else:
+                model = CheckpointPPO("CnnPolicy",env,n_steps=args.rollout_steps,
+                    batch_size=min(32,args.rollout_steps),learning_rate=2.5e-4,
+                    ent_coef=.01,seed=0,device=device,verbose=0)
+        else:
+            model = make_model("maskable", env, device, 0, args.model)
         initial_updates = model._n_updates
+        emit(event="rollout_config",n_steps=model.n_steps,batch_size=model.batch_size)
         emit(event="phase", phase="learning", mode="background", all_actions=args.all_actions)
         start = time.monotonic()
         class Cb(BaseCallback):
@@ -475,6 +522,8 @@ def main():
                          reward=float(self.locals["rewards"][0]))
                 return not stopped() and time.monotonic() - start < args.seconds
         model.learn(total_timesteps=args.steps, reset_num_timesteps=not bool(args.model), callback=Cb())
+    except GameExited as exc:
+        emit(event="game_closed",message=str(exc),death_verified=False)
     except KeyboardInterrupt:
         emit(event="stop", message="Stop requested.")
     finally:
@@ -483,7 +532,7 @@ def main():
             ch.stop()
         except Exception:
             pass
-        if model is not None and model._n_updates > initial_updates:
+        if not args.depth_survival and model is not None and model._n_updates > initial_updates:
             name = "maskable_depth_survival" if args.depth_survival else ("maskable_background_all_actions" if args.all_actions else "maskable_background")
             model.save(run / name)
             emit(event="checkpoint", path=str(run / (name + ".zip")))
