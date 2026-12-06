@@ -8,8 +8,9 @@ name: train-game
 on:
   # GitHub only allows manual dispatch for workflows on the default branch, which this
   # branch must not touch. A run is requested by committing train-requests/request.json
-  # (one bounded run per change): {"algo": "maskable"|"recurrent_masked"|"recurrent_dynmask", "minutes": 1-300,
-  # "resume_run_id": "" or an earlier train-game run id}.
+  # (one bounded run per change): {"minutes": 1-300, "jobs": [{"algo": "maskable"|"recurrent_masked"|
+  # "recurrent_dynmask", "resume_run_id": "" or an earlier run id, "resume_artifact": optional name}]}
+  # (up to 4 algorithms in parallel, one Windows runner each; the legacy single "algo" form still works).
   push:
     branches: [claude/survival-upgrade]
     paths: [train-requests/request.json]
@@ -23,31 +24,55 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.p.outputs.matrix }}
+      seconds: ${{ steps.p.outputs.seconds }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read and validate the training request
+        id: p
+        run: |
+          python3 - <<'PY'
+          import json, os, re, sys
+          r = json.load(open("train-requests/request.json"))
+          minutes = int(r.get("minutes", 90))
+          if not 1 <= minutes <= 300: sys.exit("minutes must be 1-300")
+          jobs = r.get("jobs") or [{"algo": r.get("algo", "maskable"), "resume_run_id": r.get("resume_run_id", "")}]
+          if not 1 <= len(jobs) <= 4: sys.exit("1-4 jobs")
+          inc = []
+          for j in jobs:
+              algo, resume = j.get("algo"), str(j.get("resume_run_id", ""))
+              if algo not in ("maskable", "recurrent_masked", "recurrent_dynmask"): sys.exit("bad algo")
+              if resume and not re.fullmatch(r"[0-9]+", resume): sys.exit("resume_run_id must be numeric")
+              art = j.get("resume_artifact") or (f"game-model-{algo}-{resume}" if resume else "")
+              if art and not re.fullmatch(r"game-model-[a-z_]*-?[0-9]+", art): sys.exit("bad resume_artifact")
+              inc.append({"algo": algo, "resume": resume, "artifact": art})
+          if len({j["algo"] for j in inc}) != len(inc): sys.exit("one job per algo")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"matrix={json.dumps({'include': inc})}\nseconds={minutes * 60}\n")
+          print("request:", inc, minutes, "min")
+          PY
+
   train:
+    needs: plan
     runs-on: windows-2025
-    timeout-minutes: 330
+    timeout-minutes: 345
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     env:
       GAME_SHA256: 06864e335eed2cf8dc7faa7eee577297303b800f1e2b51e54bdfe1891744b431
       PYTHONPATH: ${{ github.workspace }}
+      ALGO: ${{ matrix.algo }}
+      TRAIN_SECONDS: ${{ needs.plan.outputs.seconds }}
+      RESUME_RUN_ID: ${{ matrix.resume }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Read and validate the training request
-        shell: bash
-        run: |
-          python - <<'PY'
-          import json, os, re, sys
-          r = json.load(open("train-requests/request.json"))
-          algo, minutes, resume = r.get("algo", "maskable"), int(r.get("minutes", 90)), str(r.get("resume_run_id", ""))
-          if algo not in ("maskable", "recurrent_masked", "recurrent_dynmask"): sys.exit("bad algo")
-          if not 1 <= minutes <= 300: sys.exit("minutes must be 1-300")
-          if resume and not re.fullmatch(r"[0-9]+", resume): sys.exit("resume_run_id must be numeric")
-          with open(os.environ["GITHUB_ENV"], "a") as f:
-              f.write(f"ALGO={algo}\nTRAIN_SECONDS={minutes * 60}\nRESUME_RUN_ID={resume}\n")
-          print("request:", algo, minutes, "min", "resume", resume or "-")
-          PY
       - name: Install Python deps
         run: |
           python -m pip install -q --index-url https://download.pytorch.org/whl/cpu torch==2.7.1
@@ -81,7 +106,7 @@ jobs:
         if: env.RESUME_RUN_ID != ''
         uses: actions/download-artifact@v4
         with:
-          name: game-model-${{ env.RESUME_RUN_ID }}
+          name: ${{ matrix.artifact }}
           run-id: ${{ env.RESUME_RUN_ID }}
           github-token: ${{ github.token }}
           path: runs/resume
@@ -157,7 +182,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: CUNeural-windows-package-${{ github.run_id }}
+          name: CUNeural-windows-package-${{ matrix.algo }}-${{ github.run_id }}
           path: dist/CUNeural-windows.zip
           retention-days: 30
           if-no-files-found: warn
@@ -169,7 +194,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: game-model-${{ github.run_id }}
+          name: game-model-${{ matrix.algo }}-${{ github.run_id }}
           path: |
             runs/train/checkpoints/*.zip
             runs/train/summary.json
