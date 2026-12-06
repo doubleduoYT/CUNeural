@@ -4,7 +4,7 @@
 # a hard job timeout. Resumable across runs through resume_run_id.
 # Requested by committing train-requests/mock.json:
 #   {"arms": [...], "seeds": [...], "steps": N, "max_minutes": M, "resume_run_id": "" | run id,
-#    "replay": 0.25, "max_parallel": 10}
+#    "replay": 0.25, "max_parallel": 10, "stuck_after": 0 | evals without escape before demotion}
 name: train-mock
 
 on:
@@ -30,6 +30,7 @@ jobs:
       resume: ${{ steps.p.outputs.resume }}
       replay: ${{ steps.p.outputs.replay }}
       parallel: ${{ steps.p.outputs.parallel }}
+      stuck: ${{ steps.p.outputs.stuck }}
     steps:
       - uses: actions/checkout@v4
       - id: p
@@ -47,10 +48,12 @@ jobs:
           resume = str(r.get("resume_run_id", ""))
           if resume and not re.fullmatch(r"[0-9]+", resume): sys.exit("resume_run_id must be numeric")
           replay = float(r.get("replay", 0.25)); par = max(1, min(int(r.get("max_parallel", 10)), 20))
+          stuck = int(r.get("stuck_after", 0))
+          if not 0 <= stuck <= 100: sys.exit("stuck_after 0..100")
           inc = [{"arm": a, "seed": s} for a in arms for s in seeds]
           with open(os.environ["GITHUB_OUTPUT"], "a") as f:
               f.write(f"matrix={json.dumps({'include': inc})}\nsteps={steps}\nminutes={minutes}\n"
-                      f"resume={resume}\nreplay={replay}\nparallel={par}\n")
+                      f"resume={resume}\nreplay={replay}\nparallel={par}\nstuck={stuck}\n")
           print(len(inc), "jobs", steps, "steps", minutes, "min", "resume", resume or "-")
           PY
 
@@ -87,7 +90,8 @@ jobs:
           rm -f out/${{ matrix.arm }}_seed${{ matrix.seed }}/report.json
           python scripts/train_survival.py --algos ${{ matrix.arm }} --train-seeds ${{ matrix.seed }} \
             --steps ${{ needs.plan.outputs.steps }} --eval-every 100000 --curriculum \
-            --replay ${{ needs.plan.outputs.replay }} --demote-after 5 --threads 4 --final-eval-all \
+            --replay ${{ needs.plan.outputs.replay }} --demote-after 5 \
+            --stuck-after ${{ needs.plan.outputs.stuck }} --threads 4 --final-eval-all \
             --max-minutes ${{ needs.plan.outputs.minutes }} --out out
           cp out/report.json out/${{ matrix.arm }}_seed${{ matrix.seed }}/report.json
       - name: Record a short labelled MOCK evaluation video (levels 1-7, held-out seed)

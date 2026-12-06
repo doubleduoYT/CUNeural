@@ -193,17 +193,23 @@ def run_arm(algo, train_seed, args, config, out, device, eval_seeds):
             # consecutive evaluations has collapsed; drop one level so it relearns (logged)
             dead = m["left_start"] == 0 and m["mined"] == 0
             state["dead_evals"] = state.get("dead_evals", 0) + 1 if dead else 0
+            # stagnation guard: never leaving the chamber at this level for STUCK_AFTER evals
+            # (mining a little does not count); drop a level, re-solve it, and come back
+            state["stuck_evals"] = state.get("stuck_evals", 0) + 1 if m["left_start"] == 0 else 0
+            collapsed = args.demote_after and state["dead_evals"] >= args.demote_after
+            stuck = args.stuck_after and state["stuck_evals"] >= args.stuck_after
             if all(m[k] >= v for k, v in GATE.items()) and state["level"] < MAX_LEVEL:
                 state["level"] += 1
+                state["dead_evals"] = state["stuck_evals"] = 0
                 msg += f"  -> PROMOTED to level {state['level']}"
                 venv.close()
                 venv, cfg = venv_for(state["level"])
                 model.set_env(venv)
-            elif args.demote_after and state["dead_evals"] >= args.demote_after and state["level"] > 1:
+            elif (collapsed or stuck) and state["level"] > 1:
                 state["level"] -= 1
-                state["dead_evals"] = 0
+                state["dead_evals"] = state["stuck_evals"] = 0
                 state.setdefault("demotions", []).append(state["steps"])
-                msg += f"  -> DEMOTED to level {state['level']} (collapsed)"
+                msg += f"  -> DEMOTED to level {state['level']} ({'collapsed' if collapsed else 'stuck'})"
                 venv.close()
                 venv, cfg = venv_for(state["level"])
                 model.set_env(venv)
@@ -239,6 +245,8 @@ def main():
     ap.add_argument("--start-level", type=int, default=1)
     ap.add_argument("--demote-after", type=int, default=0,
                     help="curriculum: drop a level after this many consecutive collapsed evals (0 = off)")
+    ap.add_argument("--stuck-after", type=int, default=0,
+                    help="curriculum: drop a level after this many consecutive evals without leaving the chamber (0 = off)")
     ap.add_argument("--replay", type=float, default=0.0, help="share of envs on earlier levels (curriculum)")
     ap.add_argument("--device", default="auto", help="auto|cpu|cuda")
     ap.add_argument("--out", default="runs/survival")
