@@ -1,5 +1,6 @@
 {"minutes": 270,
  "jobs": [{"algo": "maskable", "resume_run_id": "47650229678", "resume_artifact": "game-model-47650229678"},
-          {"algo": "recurrent_dynmask", "resume_run_id": ""}],
- "attempt": 4,
- "note": "two Windows runners in parallel: MaskablePPO continues (has a head start of the earlier runs), recurrent+dynamic-mask starts fresh; each runs the launcher self-test with its model and builds a package"}
+          {"algo": "recurrent_dynmask", "resume_run_id": ""},
+          {"algo": "recurrent_masked", "resume_run_id": ""}],
+ "attempt": 5,
+ "note": "re-queued after fixing checkpoint lookup in the resumed artifact (earlier 'resumed' runs started fresh) and adding a per-cell mining cap (the agent farmed the 30-block cap in place). Three Windows runners: MaskablePPO resumed; recurrent+dynamic-mask and recurrent+static-mask fresh."}

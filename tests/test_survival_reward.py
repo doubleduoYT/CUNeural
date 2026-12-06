@@ -149,3 +149,16 @@ def test_teleport_reanchor_does_not_inflate_distance_stats():
     for x, y in ((2, 0), (102, -150), (105, -150)):
         r.step({"player_found": True, "pos_x": float(x), "pos_y": float(y)}, "right")
     assert r.stats["max_dist"] == 5 and r.stats["max_down"] == 0
+
+
+def test_mining_per_cell_cap_stops_farming_in_place():
+    r = make(cell_w=1.0, stall_after=1000, mining_per_cell=3, mining_cap=50,
+             verified=["pos_x", "terrain_removed"])
+    r.reset(st(0.5))
+    paid = 0.0
+    for _ in range(10):                       # dig in one spot: only 3 blocks pay
+        _, comp, _ = r.step(st(0.5, terrain_removed_delta=1))
+        paid += comp["mining"]
+    assert math.isclose(paid, 3 * 0.3) and r.stats["mined"] == 3 and r.stats["mined_unpaid"] == 7
+    _, comp, _ = r.step(st(1.5, terrain_removed_delta=1), "right")   # dig through to a new cell: pays again
+    assert comp["mining"] > 0

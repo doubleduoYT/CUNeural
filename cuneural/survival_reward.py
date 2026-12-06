@@ -61,6 +61,8 @@ class RewardConfig:
     max_step_dist: float = 40.0            # larger jumps are treated as teleports (invalid)
     teleport: str = "latch"                # "latch": invalid until reset; "reanchor": skip that step only
     mining_cap: int = 50
+    mining_per_cell: int = 0               # >0: at most this many paid blocks per exploration cell
+                                           # (digging in place stops paying; digging *through* pays)
     dig_cap: int = 40                      # steps of dig shaping per episode
     fall_drop: float = 12.0
     vitals_step_cap: float = 0.2
@@ -101,6 +103,7 @@ class SurvivalReward:
         self.blocked_dirs: set = set()
         self.stuck_episode = False
         self.mined = 0
+        self.mined_in: dict = {}
         self.dig_steps = 0
         self.stats = {"invalid": 0, "missing": 0, "stall_steps": 0, "wall_push_steps": 0,
                       "escapes": 0, "dead_ends": 0, "cells": 0, "mined": 0,
@@ -212,6 +215,13 @@ class SurvivalReward:
             removed = state.get("terrain_removed_delta")
             if _finite(removed) and removed > 0 and self.mined < self.c.mining_cap:
                 n = min(int(removed), self.c.mining_cap - self.mined)
+                if self.c.mining_per_cell > 0:
+                    cell = self._cell(state)
+                    used = self.mined_in.get(cell, 0)
+                    n = max(0, min(n, self.c.mining_per_cell - used))
+                    self.mined_in[cell] = used + n
+                    if n == 0:
+                        self.stats["mined_unpaid"] = self.stats.get("mined_unpaid", 0) + int(removed)
                 self.mined += n
                 self.stats["mined"] = self.mined
                 comp["mining"] = w.mining * n

@@ -53,6 +53,7 @@
     "min_move": 0.05,
     "max_step_dist": 60.0,
     "mining_cap": 30,
+    "mining_per_cell": 3,
     "weights": {
       "mining": 0.3,
       "fall": -0.5,

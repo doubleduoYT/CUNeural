@@ -117,7 +117,13 @@ jobs:
         run: |
           set +e +o pipefail   # missing checkpoints and game crashes are handled below, not fatal
           start=$(date +%s); attempt=0
-          latest() { ls -t runs/train/checkpoints/${ALGO}_*.zip runs/resume/checkpoints/${ALGO}_*.zip 2>/dev/null | head -1; }
+          # this run's own newest checkpoint first; else the resumed artifact's (it unpacks with
+          # the upload's common root, e.g. runs/resume/train/checkpoints/): final, else highest step
+          latest() {
+            local f; f=$(ls -t runs/train/checkpoints/${ALGO}_*.zip 2>/dev/null | head -1)
+            [ -n "$f" ] || f=$(find runs/resume -name "${ALGO}_final.zip" 2>/dev/null | head -1)
+            [ -n "$f" ] || f=$(find runs/resume -name "${ALGO}_*.zip" 2>/dev/null | sort -V | tail -1)
+            echo "$f"; }
           while :; do
             left=$(( TRAIN_SECONDS - ($(date +%s) - start) ))
             [ "$left" -gt 120 ] && [ "$attempt" -lt 6 ] || break
