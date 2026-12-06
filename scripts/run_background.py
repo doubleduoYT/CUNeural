@@ -20,6 +20,27 @@ def emit(**kw):
     print(json.dumps(kw, default=str), flush=True)
 
 
+def readiness(response):
+    """Movement-only mode does not need screen-coordinate calibration."""
+    if not isinstance(response, dict) or not isinstance(response.get("state"), dict):
+        return "bridge state missing"
+    s = response["state"]
+    if s.get("player_found") is not True:
+        return "enter expedition: unique player not found"
+    if (s.get("context") or {}).get("forced_alive") is not False:
+        return "normal expedition not verified; leave Basic Training"
+    if not all(type(s.get(k)) in (int, float) and math.isfinite(s[k]) for k in ("pos_x", "pos_y")):
+        return "player position unavailable"
+    size = s.get("screen_px")
+    if not isinstance(size, list) or len(size) != 2 or not all(type(x) is int and 84 <= x <= 16384 for x in size):
+        return "game render dimensions unavailable"
+    if response.get("runInBackground") is not True:
+        return "Unity runInBackground is disabled"
+    if not isinstance(response.get("timeScale"), (int, float)) or response["timeScale"] <= 0:
+        return "game paused; close pause/menu before switching windows"
+    return None
+
+
 class Channel:
     def __init__(self, directory, stopped=lambda: False):
         self.dir = Path(directory)
@@ -50,8 +71,20 @@ class Channel:
                 if data.get("ok") is not True or data.get("seq") != seq:
                     raise RuntimeError("Game frame capture failed.")
                 frame = cv2.imread(str(image))
-                if frame is None or frame.shape[:2] != (768, 1024):
-                    raise RuntimeError("In-game screenshot missing or not 1024x768.")
+                if frame is None or min(frame.shape[:2]) < 84:
+                    raise RuntimeError("In-game screenshot missing or too small.")
+                # No absolute aim/click actions are enabled here. Preserve aspect
+                # ratio and normalize to the existing pixel-observation pipeline.
+                h, w = frame.shape[:2]
+                data["capture_size"] = [w, h]
+                if (w, h) != (1024, 768):
+                    import numpy as np
+                    scale = min(1024 / w, 768 / h)
+                    nw, nh = max(1, round(w * scale)), max(1, round(h * scale))
+                    resized = cv2.resize(frame, (nw, nh), interpolation=cv2.INTER_AREA)
+                    frame = np.zeros((768, 1024, 3), dtype=np.uint8)
+                    left, top = (1024 - nw) // 2, (768 - nh) // 2
+                    frame[top:top+nh, left:left+nw] = resized
                 reply.unlink()
                 image.unlink()
                 return frame, data
@@ -79,7 +112,6 @@ def main():
     from cuneural.bridge import BridgeClient
     from cuneural.survival_env import SurvivalEnv
     from scripts.run_survival import load_config, make_model
-    from scripts.run_survival_repair import ready_reason
     from stable_baselines3.common.callbacks import BaseCallback
 
     parser = argparse.ArgumentParser()
@@ -149,11 +181,9 @@ def main():
     def state():
         response = bridge.call("get_state")
         s = response["state"]
-        reason = ready_reason(s, (1024, 768))
+        reason = readiness(response)
         if reason:
             raise RuntimeError(reason)
-        if not response.get("runInBackground") or response.get("timeScale", 0) <= 0:
-            raise RuntimeError("Unity paused or runInBackground disabled")
         s["source"] = "game"
         s["terrain_removed_delta"] = None
         return s, response
@@ -178,21 +208,42 @@ def main():
         bridge.wait(timeout=60, poll=1, cmd="alive")
         deadline = time.monotonic() + 300
         emit(event="phase", phase="enter_expedition_then_switch_window")
+        last_reason = None
+        last_report = 0.0
         while time.monotonic() < deadline:
             if stopped():
                 raise KeyboardInterrupt
             if proc.poll() is not None:
                 raise RuntimeError("Game exited")
+            reason = None
+            status = {}
             try:
-                before, response = state()
-                if response.get("focused") is False:
-                    break
-            except Exception:
+                response = bridge.call("get_state")
+                s = response.get("state") or {}
+                status = {"focused": response.get("focused"), "frame": response.get("frame"),
+                          "player_found": s.get("player_found"),
+                          "forced_alive": (s.get("context") or {}).get("forced_alive"),
+                          "screen_px": s.get("screen_px"), "timeScale": response.get("timeScale"),
+                          "runInBackground": response.get("runInBackground")}
+                reason = readiness(response)
+                if reason is None:
+                    if response.get("focused") is False:
+                        emit(event="phase", phase="background_ready", **status)
+                        break
+                    reason = "expedition ready: Alt+Tab to another window, do not minimize"
+            except Exception as exc:
+                reason = "bridge get_state: " + type(exc).__name__ + ": " + str(exc)[:200]
                 bridge.close()
+            now = time.monotonic()
+            if reason != last_reason or now - last_report >= 3:
+                emit(event="waiting", reason=reason, **status)
+                last_reason, last_report = reason, now
             time.sleep(.5)
         else:
-            raise RuntimeError("No ready background expedition; enter gameplay and switch windows.")
+            raise RuntimeError("Background readiness timeout: " + str(last_reason))
+        emit(event="phase", phase="capturing_background_frame")
         _, first = ch.call("capture")
+        emit(event="capture_result", frame=first["frame"], size=first.get("capture_size"), focused=first.get("focused"))
         if first.get("focused") is not False:
             raise RuntimeError("Probe requires actual background rendering.")
         verified_moves = set()
@@ -201,6 +252,7 @@ def main():
             before, head = state()
             if head.get("focused") is not False:
                 raise RuntimeError("Keep C:U in the background during the probe.")
+            emit(event="phase", phase="virtual_input_probe", move=move)
             _, result = ch.action(move, 0, .5, .5, 1.5)
             after, head = state()
             dx = after["pos_x"] - before["pos_x"]
@@ -245,8 +297,10 @@ def main():
         backend.reset = reset_backend
         backend.step = step_backend
         # Keep the bridge and screenshot data source independent of foreground desktop.
+        emit(event="phase", phase="model_initializing")
         model = make_model("maskable", env, "cuda" if torch.cuda.is_available() else "cpu", 0, args.model)
         initial_updates = model._n_updates
+        emit(event="phase", phase="learning", mode="background")
         start = time.monotonic()
         class Cb(BaseCallback):
             def _on_step(self):
