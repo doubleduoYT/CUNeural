@@ -23,6 +23,7 @@ namespace CUNeural.Background
         static double expires, idleUntil;
         static Vector3 cursor;
         static int keyReads, mouseReads, cursorReads, axisReads, focusReads;
+        static int activeFrames, lastActiveFrame = -1;
         static bool virtualFocus;
         static int patched, failed;
         string directory;
@@ -203,6 +204,11 @@ namespace CUNeural.Background
 
         void Update()
         {
+            if (Active && Time.frameCount != lastActiveFrame)
+            {
+                activeFrames++;
+                lastActiveFrame = Time.frameCount;
+            }
             if (armed && Now >= idleUntil) { armed = false; key = mouse = 0; }
             if (busy && pending != 0 && Now >= expires)
             {
@@ -222,7 +228,8 @@ namespace CUNeural.Background
             if (busy) return;
             if (p[1] == "capture" && p.Length == 2)
             {
-                keyReads = mouseReads = cursorReads = axisReads = focusReads = 0;
+                keyReads = mouseReads = cursorReads = axisReads = focusReads = activeFrames = 0;
+                lastActiveFrame = -1;
                 busy = true; StartCoroutine(Capture(seqId)); return;
             }
             int k, b, ms;
@@ -234,7 +241,8 @@ namespace CUNeural.Background
                 !Single.TryParse(p[5], NumberStyles.Float, CultureInfo.InvariantCulture, out y) ||
                 !(x >= 0 && x <= 1 && y >= 0 && y <= 1) ||
                 !Int32.TryParse(p[6], out ms) || ms < 50 || ms > 3000) return;
-            keyReads = mouseReads = cursorReads = axisReads = focusReads = 0;
+            keyReads = mouseReads = cursorReads = axisReads = focusReads = activeFrames = 0;
+                lastActiveFrame = -1;
             cursor = new Vector3(x * (Screen.width - 1), (1f - y) * (Screen.height - 1), 0);
             key = k; mouse = b; armed = true; startFrame = Time.frameCount + 1;
             expires = Now + ms / 1000.0; idleUntil = expires + 5.0;
@@ -255,7 +263,7 @@ namespace CUNeural.Background
                 File.WriteAllBytes(Path.Combine(directory, name), ImageConversion.EncodeToPNG(tex));
                 Write("reply_" + seq + ".json", "{\"ok\":true,\"seq\":" + seq +
                     ",\"frame\":" + Time.frameCount + ",\"focused\":" + (Application.isFocused ? "true" : "false") +
-                    ",\"key_reads\":" + keyReads + ",\"mouse_reads\":" + mouseReads + ",\"cursor_reads\":" + cursorReads + ",\"axis_reads\":" + axisReads + ",\"focus_reads\":" + focusReads + "}");
+                    ",\"key_reads\":" + keyReads + ",\"mouse_reads\":" + mouseReads + ",\"cursor_reads\":" + cursorReads + ",\"axis_reads\":" + axisReads + ",\"focus_reads\":" + focusReads + ",\"active_frames\":" + activeFrames + ",\"action_started\":" + startFrame + "}");
             }
             catch (Exception)
             {
