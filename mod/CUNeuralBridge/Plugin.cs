@@ -216,21 +216,29 @@ namespace CUNeural.Bridge
                 int solid = 0, errors = 0;
                 // Occupancy rows from top (dy=+W) to bottom (dy=-W), columns dx=-W..+W: '#' solid, '.' air.
                 var rows = new StringBuilder("[");
+                var materials = new StringBuilder("[");
                 for (int dy = BlockWindow; dy >= -BlockWindow; dy--)
                 {
                     rows.Append(dy == BlockWindow ? "\"" : ",\"");
+                    materials.Append(dy == BlockWindow ? "[" : ",[");
                     for (int dx = -BlockWindow; dx <= BlockWindow; dx++)
                     {
                         bool sol = false;
-                        try { sol = Solid(GetBlock(worlds[0], px + dx, py + dy)); } catch { errors++; }
+                        object block = null;
+                        try { block = GetBlock(worlds[0], px + dx, py + dy); sol = Solid(block); } catch { errors++; }
+                        if (dx != -BlockWindow) materials.Append(",");
+                        materials.Append(block is int || block is short || block is byte || block is ushort || block is long ? Convert.ToInt64(block).ToString(System.Globalization.CultureInfo.InvariantCulture) : "null");
                         if (sol) solid++;
                         rows.Append(sol ? '#' : '.');
                     }
                     rows.Append("\"");
+                    materials.Append("]");
                 }
                 rows.Append("]");
+                materials.Append("]");
                 sb.Append(",\"player_block\":[").Append(px).Append(",").Append(py).Append("]")
                   .Append(",\"near\":").Append(rows.ToString())
+                  .Append(",\"material_ids\":").Append(errors == 0 ? materials.ToString() : "null")
                   .Append(",\"solid_near\":").Append(errors > 0 ? "null" : solid.ToString())
                   .Append(",\"window\":").Append(2 * BlockWindow + 1);
                 int cx, cy;
@@ -582,7 +590,7 @@ namespace CUNeural.Bridge
             {
                 var body = bodies[0];
                 var pos = ((Component)body).transform.position;
-                sb.Append(",\"pos_x\":").Append(Json.Num(pos.x)).Append(",\"pos_y\":").Append(Json.Num(pos.y));
+                sb.Append(",\"body_id\":").Append(body.GetInstanceID()).Append(",\"pos_x\":").Append(Json.Num(pos.x)).Append(",\"pos_y\":").Append(Json.Num(pos.y));
                 // Screen mapping for mouse aiming: normalized, top-left origin (same as capture).
                 var cam = Camera.main;
                 if (cam != null && Screen.width > 0 && Screen.height > 0)
