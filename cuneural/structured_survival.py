@@ -81,7 +81,8 @@ class StaminaControl:
             for i,key in enumerate(cfg.mouse_actions):
                 if key in ("left_click","left_hold"):
                     m[offs[4]+i]=False
-            only(1,[0])
+            if state.get("grounded") is True and self.rest_steps<8:
+                only(1,[0])
         # A bounded neutral rest window, not indefinite paralysis. Without
         # verified nearby hazards, never assume grounded means entirely safe.
         if self.resting and self.rest_steps<8 and state.get("grounded") is True:
