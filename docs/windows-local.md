@@ -9,7 +9,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup_windows.ps1
 .\.venv\Scripts\python.exe -m scripts.train_local --game-exe "C:\Games\Casualties Unknown\CasualtiesUnknown.exe" --checkpoint .\starter\latest.zip --hours 8
 ```
 
-기본값은 CPU, 8시간, 구간당 1,024스텝, 256스텝마다 덮어쓰는 체크포인트입니다. 배포 ZIP의 시작 모델은 실제 탐사에서 512스텝을 학습한 CNN PPO입니다. 각 구간은 게임을 새로 실행하고 튜토리얼을 건너뛴 탐사로 시작합니다. 화면 인식이 일정 시간 끊기면 현재까지 완료된 업데이트를 저장하고 다음 탐사를 시작합니다.
+기본값은 CPU, 8시간, 구간당 1,024스텝, 256스텝마다 덮어쓰는 체크포인트입니다. 배포 ZIP의 시작 모델은 실제 탐사에서 512스텝을 학습한 CNN PPO입니다. 각 구간은 게임을 새로 실행하고 튜토리얼을 건너뛴 탐사로 시작합니다. 화면 인식이 일정 시간 끊기면 현재까지 완료된 업데이트를 저장하고 다음 탐사를 시작합니다. 게임 프로세스가 오류로 종료되면 마지막 저장본에서 재시도합니다. 진행이 없는 시도가 두 번 이어지면 학습을 멈추고 원인을 콘솔에 남깁니다.
 
 게임은 1024×768 기본 보정과 활성 게임 창을 사용합니다. 학습 중에는 게임 창을 활성 상태로 유지하고 화면 잠금이나 절전을 피하세요. 화면을 인식하지 못하면 게임을 기본 모니터에서 1024×768 전체화면으로 맞춰 주세요. 자동 입력이 필요한 모드이므로 같은 PC에서 동시에 다른 작업을 하기는 어렵습니다. 게임이 이미 열려 있으면 닫고 시작하세요.
 
@@ -18,7 +18,7 @@ Windows 계정에 C:U 데이터가 이미 있다면 별도 Windows 계정에서 
 중단하려면 PowerShell에서 Ctrl+C를 누르세요. 출력 폴더의 마지막 체크포인트가 남습니다. 재개할 때는 같은 `--out` 폴더를 사용하고 첫 실행의 `--checkpoint`는 생략할 수 있습니다. `--hours`는 실행을 시작할 때마다 새로 적용됩니다. 짧게 확인할 때는 `--max-steps 64 --chunk-steps 64`를 붙일 수 있습니다. 스텝 옵션은 64의 배수입니다.
 
 - `runs/local-exploration/latest.zip`와 `latest.json`은 재개에 필요한 모델과 보정 정보입니다.
-- `training.jsonl`은 실시간 학습 로그이고, `sessions.jsonl`은 구간별 재개 및 저장 스텝 기록입니다.
+- `training.jsonl`은 실시간 학습 로그이고, `sessions.jsonl`은 구간별 재개 및 저장 스텝, 소요 시간과 종료 사유를 기록합니다.
 - `tb/`은 TensorBoard 로그입니다. `..venvScripts	ensorboard.exe --logdir runs/local-exploration/tb`로 볼 수 있습니다.
 
 GitHub에서 소스만 내려받은 경우 기존 학습 아티팩트의 `latest.zip`와 `latest.json`을 같은 폴더에 추출하고, 해당 ZIP을 `--checkpoint`에 전달합니다. [Stage 1 실제 게임 체크포인트](https://github.com/doubleduoYT/CUNeural/actions/runs/47601499644/artifacts/15967512818)

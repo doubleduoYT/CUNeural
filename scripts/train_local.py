@@ -63,6 +63,18 @@ def prepare_game_profile(out, allow_existing):
     marker.write_text(json.dumps(str(profile)), encoding="utf-8")
 
 
+class GameCrash(RuntimeError):
+    """The launched game process exited with an error."""
+
+
+def check_game_exit(game):
+    code = game.poll()
+    if code == 0:
+        raise RuntimeError("C:U was closed. Training stopped.")
+    if code is not None:
+        raise GameCrash(f"C:U exited with code {code}.")
+
+
 def train_chunk(exe, out, checkpoint, steps, deadline, save_every, device):
     from cuneural.windows_display import require_foreground
 
@@ -82,8 +94,7 @@ def train_chunk(exe, out, checkpoint, steps, deadline, save_every, device):
                 if time.monotonic() >= startup_deadline:
                     raise
                 time.sleep(0.5)
-        if game.poll() is not None:
-            raise RuntimeError(f"C:U exited before training (code {game.returncode}).")
+        check_game_exit(game)
         remaining = max(0.01, deadline - time.monotonic())
         command = [
             sys.executable, "-m", "cuneural.cli", "train", "--rolling", "--config", str(PROFILE),
@@ -93,6 +104,9 @@ def train_chunk(exe, out, checkpoint, steps, deadline, save_every, device):
         try:
             subprocess.run(command, cwd=ROOT, env={**os.environ, "CUNEURAL_GAME_PID": str(game.pid)},
                            timeout=remaining, check=True)
+        except subprocess.CalledProcessError:
+            check_game_exit(game)
+            raise
         except (KeyboardInterrupt, subprocess.TimeoutExpired):
             # A forcibly stopped worker cannot finish its own input cleanup.
             import pyautogui
@@ -163,33 +177,51 @@ def main():
             parser.error("Use the CNN checkpoint and matching JSON from the exploration run.")
         prepare_game_profile(out, args.allow_existing_profile)
         install_seed(args.checkpoint, checkpoint)
-        start = current = checkpoint_steps(checkpoint)
-        empty_chunks = 0
-        while (remaining := deadline - time.monotonic()) >= 30:
-            steps = args.chunk_steps
-            if args.max_steps is not None:
-                available = args.max_steps - (current - start)
-                if available < rollout:
-                    break
-                steps = min(steps, available // rollout * rollout)
-            print(f"Training from step {current}, chunk budget {steps}.", flush=True)
-            try:
-                train_chunk(exe, out, checkpoint, steps, deadline, args.save_every, args.device)
-            except subprocess.TimeoutExpired:
-                current = checkpoint_steps(checkpoint)
+        train_sessions(exe, out, checkpoint, deadline, args, rollout)
+
+
+def train_sessions(exe, out, checkpoint, deadline, args, rollout):
+    start = current = checkpoint_steps(checkpoint)
+    empty_chunks = 0
+    while deadline - time.monotonic() >= 30:
+        steps = args.chunk_steps
+        if args.max_steps is not None:
+            available = args.max_steps - (current - start)
+            if available < rollout:
                 break
-            saved = checkpoint_steps(checkpoint)
+            steps = min(steps, available // rollout * rollout)
+        print(f"Training from step {current}, chunk budget {steps}.", flush=True)
+        started = time.monotonic()
+        reason = "chunk_complete"
+        summary = {}
+        try:
+            train_chunk(exe, out, checkpoint, steps, deadline, args.save_every, args.device)
             summary = json.loads((out / "training_summary.json").read_text())
-            entry = {"from_step": current, "saved_step": saved, "capture_lost": summary["capture_lost"],
-                     "optimizer_epochs": summary["completed_optimizer_epochs"]}
-            with (out / "sessions.jsonl").open("a", encoding="utf-8") as stream:
-                stream.write(json.dumps(entry) + "\n")
-            print(json.dumps(entry), flush=True)
-            empty_chunks = 0 if saved > current else empty_chunks + 1
-            current = saved
-            if empty_chunks >= 2:
-                raise RuntimeError("Two consecutive sessions produced no optimizer update.")
-        print(f"Saved checkpoint at step {current}: {checkpoint}", flush=True)
+            if summary["capture_lost"]:
+                reason = "capture_lost"
+        except subprocess.TimeoutExpired:
+            reason = "deadline"
+        except GameCrash as error:
+            reason = "game_crash"
+            print(error, flush=True)
+        saved = checkpoint_steps(checkpoint)
+        entry = {
+            "from_step": current, "saved_step": saved,
+            "capture_lost": reason == "capture_lost",
+            "optimizer_epochs": summary.get("completed_optimizer_epochs"),
+            "reason": reason, "elapsed_seconds": round(time.monotonic() - started, 2),
+        }
+        with (out / "sessions.jsonl").open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(entry) + "\n")
+        print(json.dumps(entry), flush=True)
+        empty_chunks = 0 if saved > current else empty_chunks + 1
+        current = saved
+        if reason == "deadline":
+            break
+        if empty_chunks >= 2:
+            raise RuntimeError("Two consecutive sessions produced no optimizer update.")
+    print(f"Saved checkpoint at step {current}: {checkpoint}", flush=True)
+
 
 
 if __name__ == "__main__":
