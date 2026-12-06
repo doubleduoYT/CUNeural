@@ -22,7 +22,8 @@ namespace CUNeural.Background
         static int startFrame, endFrame = -1, key, mouse, oldKey, oldMouse;
         static double expires, idleUntil;
         static Vector3 cursor;
-        static int keyReads, mouseReads, cursorReads;
+        static int keyReads, mouseReads, cursorReads, axisReads, focusReads;
+        static bool virtualFocus;
         static int patched, failed;
         string directory;
         int sequence, pending;
@@ -36,6 +37,7 @@ namespace CUNeural.Background
             directory = Environment.GetEnvironmentVariable("CUNEURAL_BG_DIR");
             if (String.IsNullOrEmpty(directory) || !Directory.Exists(directory)) { enabled = false; return; }
             Application.runInBackground = true;
+            virtualFocus = Environment.GetEnvironmentVariable("CUNEURAL_BG_VIRTUAL_FOCUS") == "1";
             harmony = new Harmony("org.cuneural.background");
             var transpiler = new HarmonyMethod(typeof(BackgroundAgent).GetMethod("Redirect", BindingFlags.Static | BindingFlags.NonPublic));
             foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
@@ -131,6 +133,8 @@ namespace CUNeural.Background
                 if (original.Name == "GetKey") name = "Key";
                 if (original.Name == "GetKeyDown") name = "KeyDown";
                 if (original.Name == "GetKeyUp") name = "KeyUp";
+                if (original.Name == "GetAxis") name = "Axis";
+                if (original.Name == "GetAxisRaw") name = "AxisRaw";
             }
             else if (ps.Length == 1 && ps[0].ParameterType == typeof(int))
             {
@@ -150,7 +154,12 @@ namespace CUNeural.Background
             {
                 if (i.opcode == OpCodes.Call || i.opcode == OpCodes.Callvirt)
                 {
-                    var replacement = Replacement(i.operand as MethodBase);
+                    var called = i.operand as MethodBase;
+                    var replacement = Replacement(called);
+                    // Only methods already selected for their direct Input calls are transpiled.
+                    // This does not change OS focus or bridge focus measurements.
+                    if (replacement == null && virtualFocus && called != null && called.DeclaringType == typeof(Application) && called.Name == "get_isFocused" && called.GetParameters().Length == 0)
+                        replacement = typeof(BackgroundAgent).GetMethod("InputFocus", BindingFlags.Public | BindingFlags.Static);
                     if (replacement != null) { i.opcode = OpCodes.Call; i.operand = replacement; }
                 }
                 yield return i;
@@ -171,6 +180,16 @@ namespace CUNeural.Background
         public static bool Mouse(int b) { if (!armed) return Input.GetMouseButton(b); if (Active && b == 0 && mouse == 1) { mouseReads++; return true; } return false; }
         public static bool MouseDown(int b) { return armed ? Active && b == 0 && mouse == 1 && Time.frameCount == startFrame : Input.GetMouseButtonDown(b); }
         public static bool MouseUp(int b) { return armed ? b == 0 && oldMouse == 1 && Time.frameCount == endFrame : Input.GetMouseButtonUp(b); }
+        public static bool InputFocus() { if (armed && virtualFocus) { focusReads++; return true; } return Application.isFocused; }
+        static float Horizontal(string axis)
+        {
+            if (!String.Equals(axis, "Horizontal", StringComparison.OrdinalIgnoreCase)) return 0f;
+            if (!Active) return 0f;
+            axisReads++;
+            return key == 1 ? -1f : key == 2 ? 1f : 0f;
+        }
+        public static float Axis(string axis) { return armed ? Horizontal(axis) : Input.GetAxis(axis); }
+        public static float AxisRaw(string axis) { return armed ? Horizontal(axis) : Input.GetAxisRaw(axis); }
         public static Vector3 Position() { if (!armed) return Input.mousePosition; cursorReads++; return cursor; }
 
         void Write(string name, string data)
@@ -203,7 +222,7 @@ namespace CUNeural.Background
             if (busy) return;
             if (p[1] == "capture" && p.Length == 2)
             {
-                keyReads = mouseReads = cursorReads = 0;
+                keyReads = mouseReads = cursorReads = axisReads = focusReads = 0;
                 busy = true; StartCoroutine(Capture(seqId)); return;
             }
             int k, b, ms;
@@ -215,7 +234,7 @@ namespace CUNeural.Background
                 !Single.TryParse(p[5], NumberStyles.Float, CultureInfo.InvariantCulture, out y) ||
                 !(x >= 0 && x <= 1 && y >= 0 && y <= 1) ||
                 !Int32.TryParse(p[6], out ms) || ms < 50 || ms > 3000) return;
-            keyReads = mouseReads = cursorReads = 0;
+            keyReads = mouseReads = cursorReads = axisReads = focusReads = 0;
             cursor = new Vector3(x * (Screen.width - 1), (1f - y) * (Screen.height - 1), 0);
             key = k; mouse = b; armed = true; startFrame = Time.frameCount + 1;
             expires = Now + ms / 1000.0; idleUntil = expires + 5.0;
@@ -236,7 +255,7 @@ namespace CUNeural.Background
                 File.WriteAllBytes(Path.Combine(directory, name), ImageConversion.EncodeToPNG(tex));
                 Write("reply_" + seq + ".json", "{\"ok\":true,\"seq\":" + seq +
                     ",\"frame\":" + Time.frameCount + ",\"focused\":" + (Application.isFocused ? "true" : "false") +
-                    ",\"key_reads\":" + keyReads + ",\"mouse_reads\":" + mouseReads + ",\"cursor_reads\":" + cursorReads + "}");
+                    ",\"key_reads\":" + keyReads + ",\"mouse_reads\":" + mouseReads + ",\"cursor_reads\":" + cursorReads + ",\"axis_reads\":" + axisReads + ",\"focus_reads\":" + focusReads + "}");
             }
             catch (Exception)
             {
