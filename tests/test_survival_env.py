@@ -98,3 +98,13 @@ def test_policy_never_sees_bridge_state():
     env = SurvivalEnv(CFG)
     obs, _ = env.reset(seed=0)
     assert isinstance(obs, np.ndarray) and obs.dtype == np.uint8
+
+
+def test_rnd_wrapper_adds_bounded_intrinsic_reward():
+    from cuneural.intrinsic import RND
+    env = RND(SurvivalEnv(CFG), beta=0.05, update_every=4)
+    env.reset(seed=0)
+    for _ in range(8):
+        _, r, _, _, info = env.step(np.array([2, 0, 0, 0, 0, 0]))
+        assert 0 <= info["reward_components"]["rnd"] <= 0.25
+    assert env.action_masks().dtype == bool

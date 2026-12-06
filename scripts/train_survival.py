@@ -4,6 +4,7 @@
 Algorithms (all CNN on the same pixel observations and the same factorized actions):
   ppo        - PPO baseline (masked sub-actions are refused by the env -> no-op)
   maskable   - MaskablePPO (sb3-contrib), masks unverified sub-actions in the policy
+  maskable_rnd - MaskablePPO + RND intrinsic reward on pixels (training only; eval uses extrinsic reward)
   recurrent  - RecurrentPPO with an LSTM (sb3-contrib), no masking
   random     - masked uniform random actions (reference, not learned)
 
@@ -26,7 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from cuneural.survival_env import SurvivalEnv  # noqa: E402
 
-ALGOS = ("ppo", "maskable", "recurrent", "random")
+ALGOS = ("ppo", "maskable", "maskable_rnd", "recurrent", "random")
 
 
 def build(algo, env, seed, device, n_steps):
@@ -35,7 +36,7 @@ def build(algo, env, seed, device, n_steps):
     if algo == "ppo":
         from stable_baselines3 import PPO
         return PPO("CnnPolicy", env, **common)
-    if algo == "maskable":
+    if algo in ("maskable", "maskable_rnd"):
         from sb3_contrib import MaskablePPO
         return MaskablePPO("CnnPolicy", env, **common)
     if algo == "recurrent":
@@ -60,7 +61,7 @@ def evaluate(model, algo, config, seeds, deterministic=True):
                     action.append(int(rng.choice(allowed)))
                     off += n
                 action = np.array(action)
-            elif algo == "maskable":
+            elif algo.startswith("maskable"):
                 action, _ = model.predict(obs, deterministic=deterministic, action_masks=env.action_masks())
             elif algo == "recurrent":
                 action, lstm = model.predict(obs, state=lstm, episode_start=start, deterministic=deterministic)
@@ -107,7 +108,11 @@ def main():
             model = None
             if algo != "random":
                 from stable_baselines3.common.monitor import Monitor
-                env = Monitor(SurvivalEnv(config))
+                base_env = SurvivalEnv(config)
+                if algo == "maskable_rnd":
+                    from cuneural.intrinsic import RND
+                    base_env = RND(base_env, seed=train_seed)
+                env = Monitor(base_env)
                 env.reset(seed=train_seed)
                 model = build(algo, env, train_seed, device, args.n_steps)
                 model.learn(total_timesteps=args.steps)
@@ -116,10 +121,13 @@ def main():
                 env.close()
             wall = time.monotonic() - t0
             res = evaluate(model, algo, config, eval_seeds)
+            if model is not None:
+                res["stochastic"] = evaluate(model, algo, config, eval_seeds, deterministic=False)["mean"]
             res.update(wall_seconds=round(wall, 1), steps_per_second=round(args.steps / max(wall, 1e-6), 1)
                        if model else None, learned=model is not None)
             report["results"][key] = res
-            print(key, json.dumps(res["mean"]), f"{wall:.0f}s", flush=True)
+            print(key, "det", json.dumps(res["mean"]), "sto", json.dumps(res.get("stochastic")), f"{wall:.0f}s",
+                  flush=True)
             (out / "report.json").write_text(json.dumps(report, indent=2))
     return 0
 
