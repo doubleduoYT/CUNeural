@@ -132,6 +132,7 @@ namespace CUNeural.Background
             var ps = original.GetParameters();
             string name = null;
             if (original.Name == "get_mousePosition" && ps.Length == 0) name = "Position";
+            else if (original.Name == "get_mousePresent" && ps.Length == 0) name = "MousePresent";
             else if (ps.Length == 1 && ps[0].ParameterType == typeof(KeyCode))
             {
                 if (original.Name == "GetKey") name = "Key";
@@ -187,7 +188,7 @@ namespace CUNeural.Background
         static int Code(string k)
         {
             switch ((k ?? "").ToLowerInvariant()) { case "a": return 1; case "d": return 2; case "space": return 3;
-                case "tab": return 4; case "r": return 5; case "c": return 6; case "w": return 7; case "s": return 8; case "x": return 9; case "q": return 10; case "t": return 11; case "f": return 12; case "left ctrl": case "right ctrl": return 13; case "left shift": case "right shift": return 14; case "mouse 0": return 100; case "mouse 1": return 101; default: return -1; }
+                case "tab": return 4; case "r": return 5; case "c": return 6; case "w": return 7; case "s": return 8; case "x": return 9; case "q": return 10; case "t": return 11; case "f": return 12; case "left ctrl": case "right ctrl": return 13; case "left shift": case "right shift": return 14; case "mouse0": case "mouse 0": return 100; case "mouse1": case "mouse 1": return 101; default: return -1; }
         }
         static bool Matches(int k)
         {
@@ -247,6 +248,7 @@ namespace CUNeural.Background
         }
         public static float Axis(string axis) { return armed ? Horizontal(axis) : Input.GetAxis(axis); }
         public static float AxisRaw(string axis) { return armed ? Horizontal(axis) : Input.GetAxisRaw(axis); }
+        public static bool MousePresent() { return armed || Input.mousePresent; }
         public static Vector3 Position()
         {
             if (!armed) return Input.mousePosition;
@@ -280,9 +282,11 @@ namespace CUNeural.Background
             if (armed && Now >= idleUntil && !busy) { armed = false; key = mouse = jump = ui = 0; }
             if (busy && pending != 0 && Now >= expires)
             {
-                oldKey = key; oldMouse = mouse; oldJump = jump; key = mouse = jump = ui = 0; endFrame = Time.frameCount + 1;
+                oldKey = key; oldMouse = mouse; oldJump = jump;
+                if (ui == 7 || ui == 8 || ui == 9 || ui == 13 || ui == 14) uiReleaseFrame = Time.frameCount + 1;
+                key = mouse = jump = ui = 0; endFrame = Time.frameCount + 1;
                 int seq = pending; pending = 0;
-                StartCoroutine(Capture(seq));
+                StartCoroutine(Capture(seq, true));
             }
             var file = Path.Combine(directory, "command.txt");
             if (!File.Exists(file)) return;
@@ -343,15 +347,16 @@ namespace CUNeural.Background
             lastActiveFrame = -1;
             cursor = new Vector3(x * (Screen.width - 1), (1f - y) * (Screen.height - 1), 0);
             key = k; mouse = b; jump = j; ui = u; armed = true; startFrame = Time.frameCount + 1;
-            oldUi = ui; uiReleaseFrame = startFrame + 1; mouseReleaseFrame = startFrame + 1;
+            oldUi = ui; uiReleaseFrame = (ui == 7 || ui == 8 || ui == 9 || ui == 13 || ui == 14) ? -1 : startFrame + 1; mouseReleaseFrame = startFrame + 1;
             startedAt = Now; expires = startedAt + ms / 1000.0; idleUntil = expires + 5.0;
             pending = seqId; busy = true;
         }
 
-        IEnumerator Capture(int seq)
+        IEnumerator Capture(int seq, bool afterRelease = false)
         {
             // Wait until game rendering is complete, not a desktop screenshot.
             // Minimized / suspended Unity may not render: caller must time out.
+            if (afterRelease) yield return null;
             yield return new WaitForEndOfFrame();
             Texture2D tex = null;
             try
