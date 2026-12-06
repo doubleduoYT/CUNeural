@@ -123,3 +123,31 @@ def test_channel_closed_game_is_not_timeout(tmp_path):
     ch.game_alive=lambda:False
     with pytest.raises(GameExited):
         ch.call("capture")
+
+
+def test_navigation_candidates_floor_sides_and_trapped_overhead():
+    from cuneural.terrain_memory import local_mining_candidates
+    cfg=ActionConfig(aim_grid=7,aim_span=3*7.75/1024,aim_span_y=3*7.75/768)
+    grid=[[0]*9 for _ in range(9)]
+    grid[1][4]=3
+    grid[7][4]=1
+    grid[4][6]=2
+    s=state(grid=grid)
+    assert local_mining_candidates(s,cfg)==[27,46]
+    assert local_mining_candidates(s,cfg,trapped=True)==[4,27,46]
+
+
+def test_navigation_prefers_measured_lower_effort_but_keeps_unknown():
+    from cuneural.terrain_memory import local_mining_candidates
+    cfg=ActionConfig(aim_grid=7,aim_span=3*7.75/1024,aim_span_y=3*7.75/768)
+    grid=[[0]*9 for _ in range(9)]
+    grid[7][3:6]=[1,2,3]
+    s=state(grid=grid)
+    assert local_mining_candidates(s,cfg,{1:2,2:20},{1:3,2:3})==[45,47]
+    assert local_mining_candidates(s,cfg,{1:2,2:20},{1:3,2:1})==[45,46,47]
+
+
+def test_navigation_empty_grid_falls_back_to_ordinary_aim():
+    from cuneural.terrain_memory import local_mining_candidates
+    cfg=ActionConfig(aim_grid=7)
+    assert local_mining_candidates(state(grid=[[0]*9 for _ in range(9)]),cfg)==[]
