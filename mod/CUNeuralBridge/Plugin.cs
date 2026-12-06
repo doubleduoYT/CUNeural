@@ -372,7 +372,10 @@ namespace CUNeural.Bridge
                 return;
             }
             try { HandleInner(client); }
-            finally { Interlocked.Decrement(ref _clients); }
+            catch (System.IO.IOException) { }
+            catch (SocketException) { }
+            catch (ObjectDisposedException) { }
+            finally { client.Close(); Interlocked.Decrement(ref _clients); }
         }
 
         void HandleInner(TcpClient client)
