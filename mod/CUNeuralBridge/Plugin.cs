@@ -204,12 +204,23 @@ namespace CUNeural.Bridge
             if (worlds.Length == 1 && _getBlock != null && BlockAt(worlds[0], player, out px, out py))
             {
                 int solid = 0, errors = 0;
-                for (int dx = -BlockWindow; dx <= BlockWindow; dx++)
-                    for (int dy = -BlockWindow; dy <= BlockWindow; dy++)
+                // Occupancy rows from top (dy=+W) to bottom (dy=-W), columns dx=-W..+W: '#' solid, '.' air.
+                var rows = new StringBuilder("[");
+                for (int dy = BlockWindow; dy >= -BlockWindow; dy--)
+                {
+                    rows.Append(dy == BlockWindow ? "\"" : ",\"");
+                    for (int dx = -BlockWindow; dx <= BlockWindow; dx++)
                     {
-                        try { if (Solid(GetBlock(worlds[0], px + dx, py + dy))) solid++; } catch { errors++; }
+                        bool sol = false;
+                        try { sol = Solid(GetBlock(worlds[0], px + dx, py + dy)); } catch { errors++; }
+                        if (sol) solid++;
+                        rows.Append(sol ? '#' : '.');
                     }
+                    rows.Append("\"");
+                }
+                rows.Append("]");
                 sb.Append(",\"player_block\":[").Append(px).Append(",").Append(py).Append("]")
+                  .Append(",\"near\":").Append(rows.ToString())
                   .Append(",\"solid_near\":").Append(errors > 0 ? "null" : solid.ToString())
                   .Append(",\"window\":").Append(2 * BlockWindow + 1);
                 int cx, cy;

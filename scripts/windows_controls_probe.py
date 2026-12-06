@@ -161,34 +161,79 @@ def main():
         px_per_unit = (s_r["cursor_screen"][0] - s_l["cursor_screen"][0]) * sw / max(
             1e-6, s_r["cursor_world"][0] - s_l["cursor_world"][0])
         mark("scale", px_per_unit=round(px_per_unit, 3))
-        offsets = [(0, -1), (1, 0), (-1, 0), (1, -1), (-1, -1), (0, -2), (2, 0), (-2, 0), (1, 1), (-1, 1)]
+        W = 3
 
-        def find_solid(skip=()):
-            for ox, oy in offsets:
-                _, _, _, s_aim = aim(ox * px_per_unit, -oy * px_per_unit)
-                t = s_aim.get("terrain") or {}
-                if t.get("cursor_solid") and tuple(t.get("cursor_block") or ()) not in skip:
-                    return (ox, oy), t
-            return None, None
+        def terrain(s=None):
+            return (s or gs()).get("terrain") or {}
 
-        mined = set()
+        def pick_target(t, skip):
+            """Nearest solid block next to air around the player, from the bridge occupancy rows."""
+            rows = t.get("near") or []
+            cands = []
+            for r, row in enumerate(rows):
+                for c, ch in enumerate(row):
+                    ox, oy = c - W, W - r
+                    if ch != "#" or (ox, oy) in skip or max(abs(ox), abs(oy)) > 2:
+                        continue
+                    exposed = any(0 <= r + j < len(rows) and 0 <= c + i < len(row) and rows[r + j][c + i] == "."
+                                  for i, j in ((1, 0), (-1, 0), (0, 1), (0, -1)))
+                    if exposed:
+                        cands.append((abs(ox) + abs(oy), ox, oy))
+            return min(cands)[1:] if cands else None
+
+        def aim_block(target, tries=10):
+            """Closed-loop aim: the camera follows the cursor, so correct until the bridge
+            reports the cursor on the target block."""
+            for _ in range(tries):
+                t = terrain()
+                cb = t.get("cursor_block")
+                if not cb:
+                    return False
+                ex, ey = target[0] - cb[0], target[1] - cb[1]
+                if ex == 0 and ey == 0:
+                    return True
+                x, y = pyautogui.position()
+                pyautogui.moveTo(int(min(max(x + ex * px_per_unit, 5), sw - 5)),
+                                 int(min(max(y - ey * px_per_unit, 5), sh - 5)))
+                time.sleep(0.3)
+            return False
+
+        tried = set()
         for i in range(3):
-            off, t = find_solid(mined)
-            mark(f"mine_target_{i}", offset_blocks=off, terrain=t)
-            if off is None:
+            t0s = gs()
+            t = terrain(t0s)
+            raw[f"mine_{i}_before"] = t0s
+            off = pick_target(t, tried)
+            if off is None or not t.get("player_block"):
+                mark(f"mine_target_{i}", offset_blocks=None, solid_near=t.get("solid_near"))
                 break
-            dpx = (off[0] * px_per_unit, -off[1] * px_per_unit)
-            trial(f"mine_lmb_{i}", hold_mouse("left", 6.0), aim_px=dpx)
-            after = raw[f"mine_lmb_{i}"]["after"].get("terrain") or {}
-            before = raw[f"mine_lmb_{i}"]["before"].get("terrain") or {}
-            # re-aim at the same block to read whether it is still solid
-            _, _, _, s_chk = aim(*dpx)
-            tc = s_chk.get("terrain") or {}
-            mark(f"mine_result_{i}", solid_near_before=before.get("solid_near"),
-                 solid_near_after=after.get("solid_near"), target_still_solid=tc.get("cursor_solid"),
-                 damage_calls=(after.get("damage_calls_total") or 0) - (before.get("damage_calls_total") or 0),
-                 set_calls=(after.get("set_calls_total") or 0) - (before.get("set_calls_total") or 0))
-            mined.add(tuple(t.get("cursor_block") or ()))
+            tried.add(off)
+            tgt = (t["player_block"][0] + off[0], t["player_block"][1] + off[1])
+            ok = aim_block(tgt)
+            mark(f"mine_target_{i}", offset_blocks=off, aimed=ok)
+            if not ok:
+                continue
+            s0 = gs()
+            pyautogui.mouseDown(button="left")
+            try:
+                end = time.time() + 6.0
+                while time.time() < end:
+                    aim_block(tgt, tries=2)   # keep the cursor on the block while holding
+                    time.sleep(0.4)
+            finally:
+                pyautogui.mouseUp(button="left")
+            time.sleep(0.8)
+            shot(f"mine_{i}")
+            s1 = gs()
+            still = aim_block(tgt) and terrain().get("cursor_solid")
+            t0, t1 = s0.get("terrain") or {}, s1.get("terrain") or {}
+            raw[f"mine_{i}"] = {"before": s0, "after": s1}
+            mark(f"mine_result_{i}", offset_blocks=off, target_still_solid=still,
+                 solid_near=[t0.get("solid_near"), t1.get("solid_near")],
+                 damage_calls=(t1.get("damage_calls_total") or 0) - (t0.get("damage_calls_total") or 0),
+                 set_calls=(t1.get("set_calls_total") or 0) - (t0.get("set_calls_total") or 0),
+                 dx=round((s1.get("pos_x") or 0) - (s0.get("pos_x") or 0), 3),
+                 dy=round((s1.get("pos_y") or 0) - (s0.get("pos_y") or 0), 3))
         trial("rmb_hold_right", hold_mouse("right", 3.0), aim_px=(px_per_unit, 0))
         # 3) UI / interaction candidates (effects unverified). The last run showed that
         # esc does not close the R/C panels, so each key is pressed again to close.
