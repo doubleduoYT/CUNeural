@@ -8,7 +8,7 @@ name: bridge-windows
 on:
   push:
     branches: [claude/survival-upgrade]
-    paths: [.github/workflows/bridge-windows.yml, mod/**, scripts/windows_*_probe.py, configs/cu-1.0.1-windows-survival.json, scripts/encrypt_private.sh, scripts/run_survival.py, cuneural/survival_env.py, cuneural/launcher.py, windows/**]
+    paths: [.github/workflows/bridge-windows.yml, mod/**, scripts/windows_*_probe.py, configs/cu-1.0.1-windows-survival.json, scripts/encrypt_private.sh, scripts/run_survival.py, cuneural/survival_env.py, cuneural/launcher.py, scripts/launcher_selftest.py, windows/**]
   workflow_dispatch:
     inputs:
       probe:
@@ -111,6 +111,10 @@ jobs:
         if: success() || failure()
         timeout-minutes: 3
         run: python -c "from cuneural.launcher import Launcher; l = Launcher(); l.update(); l.destroy(); print('launcher ok')"
+      - name: Launcher self-test on the mock world (fresh policy; play, live steps in the GUI, emergency stop)
+        if: success() || failure()
+        timeout-minutes: 6
+        run: python scripts/launcher_selftest.py --config configs/mock-survival.json --model runs/none.zip --run-dir runs/launcher_selftest
       - name: Install script smoke (research copy + bridge build)
         if: success() || failure()
         timeout-minutes: 8

@@ -168,6 +168,9 @@ class Launcher(tk.Tk):
         (Path(self.v["run_dir"].get()) / "STOP").parent.mkdir(parents=True, exist_ok=True)
         (Path(self.v["run_dir"].get()) / "STOP").write_text("stop")
         if self.proc and self.proc.poll() is None:
+            if sys.platform == "win32":   # kill the whole tree: the runner and the game it launched
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(self.proc.pid)],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             self.proc.kill()
         if sys.platform == "win32":
             try:

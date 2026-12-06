@@ -120,6 +120,19 @@ jobs:
             --model "$f" --steps 120 --seconds 600 --game "$CU_GAME_EXE" --run-dir runs/eval \
             --record runs/eval/private/eval.mp4 < /dev/null > runs_eval_events.jsonl || true
           python scripts/summarize_events.py runs_eval_events.jsonl --out runs/eval/summary.json
+      - name: Launcher GUI self-test with the trained model on the game (play, then emergency stop)
+        if: always()
+        timeout-minutes: 10
+        shell: bash
+        env:
+          CUNEURAL_WATCH: Body,Limb,PlayerCamera,PreRunScript,TutorialHandler
+        run: |
+          f=runs/train/checkpoints/${ALGO}_final.zip
+          [ -f "$f" ] || f=$(ls -t runs/train/checkpoints/*.zip 2>/dev/null | head -1)
+          [ -n "$f" ] || { echo "no checkpoint"; exit 0; }
+          python scripts/launcher_selftest.py --config configs/cu-1.0.1-windows-survival.json --algo "$ALGO" \
+            --model "$f" --game "$CU_GAME_EXE" --run-dir runs/launcher_selftest
+          taskkill //F //IM CasualtiesUnknown.exe > /dev/null 2>&1 || true
       - name: Encrypt private footage
         if: always()
         shell: bash
