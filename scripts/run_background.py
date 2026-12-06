@@ -104,12 +104,17 @@ class Channel:
 
     def extended_action(self, decoded, seconds):
         moves = {"none": 0, "left": 1, "right": 2}
-        buttons = {"none": 0, "left_hold": 1, "left_click": 2, "right_hold": 3, "right_click": 4}
-        keys = {None: 0, "tab": 4, "r": 5, "c": 6}
+        buttons = {"none": 0, "left_hold": 1, "left_click": 2, "right_hold": 3, "right_click": 4, "right_drag": 3}
+        keys = {None: 0, "tab": 4, "r": 5, "c": 6, "w": 7, "s": 8, "x": 9, "q": 10, "t": 11, "f": 12, "ctrl": 13, "shift": 14}
         ms = round(seconds * 1000)
         if not 50 <= ms <= 3000:
             raise ValueError("Virtual action lease outside 50..3000ms")
-        if decoded.aim is not None or decoded.mouse != "none":
+        screen_target = getattr(decoded, "screen_target", None)
+        drag_target = getattr(decoded, "drag_target", None)
+        if screen_target is not None:
+            x, y = screen_target
+            aim = 0
+        elif decoded.aim is not None or decoded.mouse != "none":
             ax, ay = decoded.aim or (0., 0.)
             # Original calibrated grid represents approximately +/-3 blocks.
             # Reproject a fixed world target in the plugin on each input read.
@@ -119,7 +124,10 @@ class Channel:
             aim = 1
         else:
             x, y, aim = .5, .5, 0
-        return self.call(f"step2 {moves[decoded.move]} {int(decoded.jump)} {buttons[decoded.mouse]} {keys[decoded.key]} {aim} {x:.6f} {y:.6f} {ms}")
+        payload = f"{moves[decoded.move]} {int(decoded.jump)} {buttons[decoded.mouse]} {keys[decoded.key]} {aim} {x:.6f} {y:.6f} {ms}"
+        if drag_target is not None:
+            return self.call(f"drag {payload} {drag_target[0]:.6f} {drag_target[1]:.6f}")
+        return self.call("step2 " + payload)
 
 
 def mining_evidence(before, after, decoded, result):
@@ -145,17 +153,25 @@ def main():
     import torch
     from cuneural.bridge import BridgeClient
     from cuneural.survival_env import SurvivalEnv
+    from cuneural.depth_frontier import DepthFrontier
+    from cuneural.terrain_memory import TerrainMemory, material_map
+    from gymnasium import spaces
     from scripts.run_survival import load_config, make_model
     from stable_baselines3.common.callbacks import BaseCallback
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--virtual-focus", action="store_true", help="Opt in to game-input-local focus emulation; real focus measurement unchanged")
+    parser.add_argument("--depth-survival", action="store_true", help="Experimental new depth/terrain observation and expanded controls; requires fresh model")
     parser.add_argument("--all-actions", action="store_true", help="Experimental: expose all existing movement, jump, aim, mouse and UI action heads")
     parser.add_argument("--train", action="store_true", help="Train only after background movement probe passes")
     parser.add_argument("--steps", type=int, default=256)
     parser.add_argument("--seconds", type=int, default=900)
     parser.add_argument("--model", default="")
     args = parser.parse_args()
+    if args.depth_survival:
+        args.all_actions = True
+        if args.model:
+            parser.error("Depth-survival has a new observation/action shape; start a new model.")
     if not 1 <= args.steps <= 20000 or not 1 <= args.seconds <= 14400:
         parser.error("invalid limits")
     if args.model and not Path(args.model).is_file():
@@ -186,6 +202,13 @@ def main():
         cfg["actions"]["verified_keys"] = [k for k in cfg["actions"].get("keys", []) if k in ("tab", "r", "c")]
         cfg["reward"]["verified"].append("terrain_removed")
         emit(event="experimental_actions", message="All existing action heads exposed; effects other than movement remain unverified. Mining reward uses conservative block-removal evidence.")
+    if args.depth_survival:
+        cfg["actions"].update(screen_aim=True, drag_enabled=True,
+            keys=["tab","r","c","w","s","x","q","t","f","ctrl","shift"],
+            verified_keys=["tab","r","c","w","s","x","q","t","f","ctrl","shift"])
+        cfg["actions"]["verified_mouse"].append("right_drag")
+        cfg["reward"].setdefault("weights", {}).update(novelty=.04, escape=.12)
+        cfg["reward"]["max_step_dist"] = 120.0
     cfg["episode_steps"] = max(600, args.steps + 512)
     port = cfg.get("bridge_port", 47800)
     with socket.socket() as sock:
@@ -229,6 +252,10 @@ def main():
         if reason:
             raise RuntimeError(reason)
         s["source"] = "game"
+        body_id = s.get("body_id")
+        scene = response.get("scene")
+        if type(body_id) is int and body_id != 0 and isinstance(scene,str):
+            s["depth_identity"] = (scene, body_id)
         s["terrain_removed_delta"] = None
         return s, response
 
@@ -237,7 +264,7 @@ def main():
                                  "-screen-height", "768"], cwd=game.parent,
                                 env=dict(os.environ, CUNEURAL_BG_DIR=str(temp), CUNEURAL_BRIDGE_PORT=str(port),
                                          CUNEURAL_BG_VIRTUAL_FOCUS="1" if args.virtual_focus else "0"))
-        bridge = BridgeClient(port=port, timeout=3)
+        bridge = BridgeClient(port=port, timeout=10)
         deadline = time.monotonic() + 300
         ready = temp / "ready.json"
         while not ready.exists():
@@ -248,8 +275,10 @@ def main():
             time.sleep(.2)
         hooks = json.loads(ready.read_text())
         emit(event="hooks", **hooks)
-        if args.all_actions and hooks.get("protocol") != 2:
-            raise RuntimeError("Recompile the updated background plugin (protocol 2) first.")
+        if args.all_actions and hooks.get("protocol") not in (2, 3):
+            raise RuntimeError("Recompile the updated background plugin first.")
+        if args.depth_survival and hooks.get("protocol") != 3:
+            raise RuntimeError("Depth-survival requires protocol 3.")
         if hooks.get("patched", 0) <= 0:
             raise RuntimeError("No compatible Unity input calls were redirected.")
         bridge.wait(timeout=60, poll=1, cmd="alive")
@@ -341,7 +370,41 @@ def main():
         emit(event="probe_pass", scope="background movement and in-game screenshot only")
         if not args.train:
             return
-        env = SurvivalEnv(cfg, config.parent)
+        frontier, terrain_memory = DepthFrontier(), TerrainMemory()
+        latest = {}
+        shaping = {"depth": 0., "escape": 0.}
+        class DepthEnv(SurvivalEnv):
+            def __init__(self, *a, **kw):
+                super().__init__(*a, **kw)
+                n, h, w = self.observation_space.shape
+                self.observation_space = spaces.Box(0, 255, (n+2,h,w), dtype=np.uint8)
+            def _observe(self, frame):
+                import cv2
+                pixels = super()._observe(frame)
+                size = pixels.shape[-1]
+                # Local spatial occupancy and observed mining effort, NOT known hardness.
+                occ = np.full((9,9), 127, dtype=np.uint8)
+                effort = np.full((9,9), 127, dtype=np.uint8)
+                grid = material_map(latest)
+                center = (latest.get("terrain") or {}).get("player_block")
+                if center:
+                    for row in range(9):
+                        for col in range(9):
+                            mat = grid.get((center[0]+col-4,center[1]+4-row))
+                            if mat is None: continue
+                            occ[row,col] = 0 if mat==0 else 255
+                            if mat==0: effort[row,col]=0
+                            elif mat in terrain_memory.effort:
+                                effort[row,col]=min(255, 16+int(32*np.log1p(terrain_memory.effort[mat])))
+                extra=np.stack([cv2.resize(a,(size,size),interpolation=cv2.INTER_NEAREST) for a in (occ,effort)])
+                return np.concatenate((pixels,extra),axis=0)
+            def step(self, action):
+                obs, reward, term, trunc, info = super().step(action)
+                if info.get("reward_valid"):
+                    reward = float(np.clip(reward+shaping["depth"]+shaping["escape"],-1,1))
+                    info["reward_components"].update(depth=shaping["depth"],trap_escape=shaping["escape"])
+                return obs,reward,term,trunc,info
+        env = (DepthEnv if args.depth_survival else SurvivalEnv)(cfg, config.parent)
         backend = env.backend
         last = None
         last_frame = previous_frame
@@ -352,6 +415,11 @@ def main():
             if info["frame"] <= last_frame:
                 raise RuntimeError("Stale Unity frame")
             last_frame = info["frame"]
+            if args.depth_survival:
+                if not last.get("depth_identity") or not material_map(last):
+                    raise RuntimeError("Updated terrain bridge missing; install depth bridge first.")
+                latest.clear(); latest.update(last)
+                frontier.update(last)
             return image, last
         def step_backend(d):
             nonlocal last, last_frame
@@ -380,6 +448,11 @@ def main():
                 raise RuntimeError("No active game frames during action; no transition recorded. Restart in a stable expedition.")
             if not args.all_actions and d.move != "none" and (result.get("key_reads", 0) + result.get("axis_reads", 0)) <= 0:
                 raise RuntimeError("Virtual movement not read by game; refusing invalid training transition")
+            if args.depth_survival:
+                latest.clear(); latest.update(after)
+                shaping["depth"] = frontier.update(after)
+                shaping["escape"], details = terrain_memory.update(prior, after, d, result)
+                emit(event="terrain_progress", depth_reward=shaping["depth"], escape_reward=shaping["escape"], **details)
             last_frame = result["frame"]
             last = after
             return image, after
@@ -407,7 +480,7 @@ def main():
         except Exception:
             pass
         if model is not None and model._n_updates > initial_updates:
-            name = "maskable_background_all_actions" if args.all_actions else "maskable_background"
+            name = "maskable_depth_survival" if args.depth_survival else ("maskable_background_all_actions" if args.all_actions else "maskable_background")
             model.save(run / name)
             emit(event="checkpoint", path=str(run / (name + ".zip")))
         if env is not None:
