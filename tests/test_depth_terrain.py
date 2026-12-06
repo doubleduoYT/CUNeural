@@ -91,3 +91,35 @@ def test_extended_action_shape_and_drag_encoding(tmp_path,monkeypatch):
     monkeypatch.setattr(ch,"call",lambda s:s)
     assert ch.extended_action(d,.17).startswith("drag 0 0 3 0 0 ")
     assert len(ActionConfig().nvec)==6
+
+
+def test_oscillation_detects_trap_without_consecutive_stationary_steps():
+    t=TerrainMemory()
+    a=SimpleNamespace(move="left",jump=True,mouse="none")
+    before=state()
+    for i in range(16):
+        after=state(x=1.5*(i%2),y=2*(i%2))
+        _,info=t.update(before,after,a,{})
+        before=after
+    assert info["trapped_candidate"]
+    assert info["local_oscillation"]
+
+
+def test_mining_click_effort_sample():
+    t=TerrainMemory()
+    a=SimpleNamespace(move="none",jump=False,mouse="left_click")
+    before=state()
+    after=state(grid=[[0,0,0],[0,0,2],[1,1,2]])
+    after["since_last"]["block_damage_calls"]=3
+    after["terrain_removed_delta"]=1
+    _,info=t.update(before,after,a,{"mouse_reads":1,"cursor_reads":1})
+    assert t.effort=={1:3}
+    assert info["effort_samples"]=={1:1}
+
+
+def test_channel_closed_game_is_not_timeout(tmp_path):
+    from scripts.run_background import GameExited
+    ch=Channel(tmp_path)
+    ch.game_alive=lambda:False
+    with pytest.raises(GameExited):
+        ch.call("capture")
