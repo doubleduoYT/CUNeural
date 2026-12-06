@@ -1,3 +1,8 @@
-{"arms": ["random", "ppo", "maskable", "maskable_rnd", "recurrent", "recurrent_masked"],
- "seeds": [0, 1, 2], "steps": 5000000, "max_minutes": 300, "resume_run_id": "", "replay": 0.25, "max_parallel": 17,
- "note": "fair mock comparison on the 5-level mining curriculum: same obs/actions/reward/budget, 3 seeds, final evaluation on every level with 8 held-out seeds"}
+{"arms": ["random", "ppo", "maskable", "maskable_rnd", "recurrent", "recurrent_masked", "recurrent_dynmask"],
+ "seeds": [0, 1, 2],
+ "steps": 10000000,
+ "max_minutes": 300,
+ "resume_run_id": "47652600159",
+ "replay": 0.25,
+ "max_parallel": 20,
+ "note": "phase 2: every arm continues from phase-1 checkpoints (run 47652600159) on the 7-level curriculum (adds the climb-and-mine level 6 and mixed level 7); recurrent_dynmask starts fresh (no phase-1 checkpoint) and is compared at equal step counts. Labelled mock video per arm. Queued behind phase 1 by the concurrency group."}
