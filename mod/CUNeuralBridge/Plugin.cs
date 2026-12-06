@@ -615,6 +615,34 @@ namespace CUNeural.Bridge
                 Terrain(sb, pos, cursorWorld);
                 foreach (var s in BodySignals)
                     sb.Append(",").Append(Json.Str(s[0])).Append(":").Append(Json.Val(Read(body, bodyT, s[1])));
+                // Experimental read-only candidates. Presence is not semantic
+                // verification: missing fields stay null; never guess from wetness.
+                sb.Append(",\"water_candidates\":{");
+                bool waterFirst = true;
+                foreach (string field in new[] { "inWater", "isInWater", "underwater", "underWater", "submerged", "isSubmerged", "swimming", "isSwimming" })
+                {
+                    if (!waterFirst) sb.Append(",");
+                    waterFirst = false;
+                    object value = Read(body, bodyT, field);
+                    sb.Append(Json.Str("body." + field)).Append(":").Append(Json.Val(value is bool ? value : null));
+                }
+                if (limbT != null)
+                {
+                    UnityEngine.Object head = null;
+                    int heads = 0;
+                    foreach (var limb in UnityEngine.Object.FindObjectsOfType(limbT))
+                    {
+                        var name = Read(limb, limbT, "fullName") as string;
+                        if (name != null && string.Equals(name.Trim(), "head", StringComparison.OrdinalIgnoreCase))
+                        { head = limb; heads++; }
+                    }
+                    foreach (string field in new[] { "inWater", "isInWater", "underwater", "underWater", "submerged", "isSubmerged" })
+                    {
+                        object value = heads == 1 ? Read(head, limbT, field) : null;
+                        sb.Append(",").Append(Json.Str("head." + field)).Append(":").Append(Json.Val(value is bool ? value : null));
+                    }
+                }
+                sb.Append("}");
                 sb.Append(",\"limbs\":[");
                 if (limbT != null)
                 {
