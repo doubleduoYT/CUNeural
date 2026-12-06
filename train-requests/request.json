@@ -1,1 +1,1 @@
-{"algo": "maskable", "minutes": 120, "resume_run_id": "", "attempt": 2, "note": "first bounded real-game training run (MaskablePPO, verified moves/jump/aimed mining)"}
+{"algo": "maskable", "minutes": 120, "resume_run_id": "47628277671", "attempt": 3, "note": "resume after the soft-reset fix; also runs the launcher self-test with the trained model and builds the PC package"}
