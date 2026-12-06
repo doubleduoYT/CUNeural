@@ -179,3 +179,25 @@ def test_game_backend_soft_reset_keeps_the_expedition():
     b.bridge = Bridge({"player_found": False})
     frame, _ = b.reset(None)
     assert frame == "frame0" and b.vision.vision_resets == 1
+
+
+def test_climb_level_needs_a_jump_and_mining():
+    for seed in range(8):
+        w = TileWorld(TileWorldConfig(scenario="chambers", level=6))
+        w.reset(np.random.default_rng(seed))
+        cell = 1 / w.cfg.view
+        left, right, row = w.start_box
+        side = -1 if w.grid[row, left] == ROCK else 1          # the step sits by this wall
+        move = "left" if side < 0 else "right"
+        for _ in range(30):                                  # mining at walking height never opens it
+            w.step(act(move, hold=2))
+            w.step(act(aim=(side * cell, 0), mouse="left_hold", hold=2))
+            w.step(act(aim=(-side * cell, 0), mouse="left_hold", hold=2))
+        assert not w.left_start() and w.removed_total == 0, seed
+        for _ in range(40):                                  # scripted: climb onto the step, mine the plug
+            if w.left_start():
+                break
+            w.step(act(move, jump=True, hold=2))
+            w.step(act(aim=(side * cell, 0), mouse="left_hold", hold=2))
+            w.step(act(move, hold=1))
+        assert w.left_start() and len(w.passed) >= 1, seed

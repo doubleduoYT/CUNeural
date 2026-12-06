@@ -41,7 +41,7 @@ class TileWorldConfig:
     fall_hurt: int = 5             # falling this many cells or more counts as a hard fall
     scenario: str = "random"       # "random" | "chambers" (mining curriculum)
     damage_persists: bool = False  # False: damage resets unless the block is hit again in the next step
-    level: int = 1                 # chambers difficulty 1..5
+    level: int = 1                 # chambers difficulty 1..7
 
     @classmethod
     def from_dict(cls, d: dict) -> "TileWorldConfig":
@@ -72,28 +72,41 @@ class TileWorld:
         level 3: chamber 3-9 wide, plugs 2-3 thick, player anywhere inside
         level 4: rock side walls; the chamber floor is dirt over a lower cave (dig down)
         level 5: level 3 or 4 at random, then two more sealed walls on each side
+        level 6: climb, then mine: solid rock walls except a plug high up on one side, reachable
+                 only by jumping onto a rock step inside the chamber (vertical exploration)
+        level 7: level 3, 4 or 6 at random, then the extra sealed walls of level 5
         """
         c, lvl = self.cfg, self.cfg.level
-        if lvl >= 5:
+        if lvl == 5:
             lvl = int(rng.choice([3, 4]))
+        elif lvl >= 7:
+            lvl = int(rng.choice([3, 4, 6]))
         g = np.full((c.height, c.width), ROCK, dtype=np.int8)
         f = c.height - 8                     # first floor row of the upper corridor
         g[2:f, 1:-1] = AIR                   # upper corridor
         g[f + 3:f + 6, 1:-1] = AIR           # lower cave
         g[f:f + 3, 1:-1] = DIRT              # 3-thick dirt floor between them, rock at the edges
         g[f + 1, 1:-1] = ROCK                # ... with a rock layer in the middle (no digging down)
-        width = 3 if lvl <= 2 else int(rng.integers(3, 10))
+        width = 3 if lvl <= 2 else int(rng.integers(4, 7)) if lvl == 6 else int(rng.integers(3, 10))
         left = int(rng.integers(c.width // 3, 2 * c.width // 3 - width))
         right = left + width - 1
-        thick = {1: 1, 2: 2}.get(lvl) or int(rng.integers(2, 4))
+        thick = {1: 1, 2: 2, 6: 1}.get(lvl) or int(rng.integers(2, 4))
         g[2:f, left - thick:left] = ROCK              # side walls, `thick` columns each
         g[2:f, right + 1:right + thick + 1] = ROCK
         if lvl in (1, 2, 3):
             g[f - 2:f, left - thick:left] = DIRT       # plugs at walking height
             g[f - 2:f, right + 1:right + thick + 1] = DIRT
+        elif lvl == 6:                                 # step (2 high) by one wall, plug above it
+            h = c.jump_height
+            if rng.random() < 0.5:
+                g[f - h:f, left] = ROCK
+                g[f - h - 2:f - h, left - thick:left] = DIRT
+            else:
+                g[f - h:f, right] = ROCK
+                g[f - h - 2:f - h, right + 1:right + thick + 1] = DIRT
         else:
             g[f:f + 3, left:right + 1] = DIRT          # dig-down floor (rock layer removed here)
-        if self.cfg.level >= 5:                         # more sealed walls further along, both sides
+        if self.cfg.level in (5, 7) or self.cfg.level > 7:   # more sealed walls further along, both sides
             for side in (-1, 1):
                 x2 = (right + thick + 1 if side > 0 else left - thick - 1)
                 for _ in range(2):
@@ -102,7 +115,8 @@ class TileWorld:
                         g[2:f, x2:x2 + 2] = ROCK
                         g[f - 2:f, x2:x2 + 2] = DIRT
         self.grid = g
-        self.px = int(rng.integers(left, right + 1))
+        free_cols = [x for x in range(left, right + 1) if g[f - 1, x] == AIR]
+        self.px = int(rng.choice(free_cols))
         self.py = f - 1
         self.start_box = (left, right, f - 1)
         self.removed_cells: set = set()

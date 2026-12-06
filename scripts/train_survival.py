@@ -9,7 +9,7 @@ Arms (same pixel observations, same factorized actions, same reward, same budget
   recurrent         RecurrentPPO with LSTM (memory, no masks)
   recurrent_masked  RecurrentPPO on the exact static-mask reduction (memory + masks)
 
-Mining curriculum (``--curriculum``): the tile world's sealed-chamber levels 1..4.
+Mining curriculum (``--curriculum``): the tile world's sealed-chamber levels 1..7 (7 = mixed, incl. the climb-and-mine level 6).
 Every ``--eval-every`` steps the arm is evaluated on held-out seeds at its current
 level and promoted when the gate passes. Everything here is MOCK and labelled so.
 
@@ -36,7 +36,7 @@ from cuneural.survival_env import SurvivalEnv  # noqa: E402
 
 ALGOS = ("random", "ppo", "maskable", "maskable_rnd", "recurrent", "recurrent_masked")
 GATE = {"left_start": 0.7, "passed_mined": 1.0}   # curriculum promotion (means over eval seeds)
-MAX_LEVEL = 5
+MAX_LEVEL = 7
 
 
 def make_env(config, algo, seed):
@@ -212,7 +212,7 @@ def main():
     ap.add_argument("--train-seeds", default="0,1")
     ap.add_argument("--eval-seeds", default="100,101,102,103,104,105,106,107")
     ap.add_argument("--eval-every", type=int, default=20000)
-    ap.add_argument("--curriculum", action="store_true", help="mining curriculum (chambers levels 1..5)")
+    ap.add_argument("--curriculum", action="store_true", help="mining curriculum (chambers levels 1..7)")
     ap.add_argument("--start-level", type=int, default=1)
     ap.add_argument("--replay", type=float, default=0.0, help="share of envs on earlier levels (curriculum)")
     ap.add_argument("--device", default="auto", help="auto|cpu|cuda")
