@@ -155,14 +155,46 @@ def main():
             raw[f"{name}"] = s_aim
             mark(f"cursor_{name}", cursor_screen=s_aim.get("cursor_screen"), cursor_world=s_aim.get("cursor_world"),
                  player=[s_aim.get("pos_x"), s_aim.get("pos_y")])
-        # 2) mining candidates: hold buttons on terrain next to / below the player
-        trial("lmb_hold_right", hold_mouse("left", 4.0), aim_px=(60, 10))
-        trial("lmb_hold_down", hold_mouse("left", 4.0), aim_px=(0, 60))
-        trial("rmb_hold_right", hold_mouse("right", 3.0), aim_px=(60, 10))
-        # 3) UI / interaction candidates (bindings read by Codex from the profile; effects unverified)
+        # 2) mining: aim at a block the bridge reports as solid, next to the player, then hold.
+        # The bridge is used to pick the test target only (verification, not policy).
+        s_r, s_l = raw["aim_right"], raw["aim_left"]
+        px_per_unit = (s_r["cursor_screen"][0] - s_l["cursor_screen"][0]) * sw / max(
+            1e-6, s_r["cursor_world"][0] - s_l["cursor_world"][0])
+        mark("scale", px_per_unit=round(px_per_unit, 3))
+        offsets = [(0, -1), (1, 0), (-1, 0), (1, -1), (-1, -1), (0, -2), (2, 0), (-2, 0), (1, 1), (-1, 1)]
+
+        def find_solid(skip=()):
+            for ox, oy in offsets:
+                _, _, _, s_aim = aim(ox * px_per_unit, -oy * px_per_unit)
+                t = s_aim.get("terrain") or {}
+                if t.get("cursor_solid") and tuple(t.get("cursor_block") or ()) not in skip:
+                    return (ox, oy), t
+            return None, None
+
+        mined = set()
+        for i in range(3):
+            off, t = find_solid(mined)
+            mark(f"mine_target_{i}", offset_blocks=off, terrain=t)
+            if off is None:
+                break
+            dpx = (off[0] * px_per_unit, -off[1] * px_per_unit)
+            trial(f"mine_lmb_{i}", hold_mouse("left", 6.0), aim_px=dpx)
+            after = raw[f"mine_lmb_{i}"]["after"].get("terrain") or {}
+            before = raw[f"mine_lmb_{i}"]["before"].get("terrain") or {}
+            # re-aim at the same block to read whether it is still solid
+            _, _, _, s_chk = aim(*dpx)
+            tc = s_chk.get("terrain") or {}
+            mark(f"mine_result_{i}", solid_near_before=before.get("solid_near"),
+                 solid_near_after=after.get("solid_near"), target_still_solid=tc.get("cursor_solid"),
+                 damage_calls=(after.get("damage_calls_total") or 0) - (before.get("damage_calls_total") or 0),
+                 set_calls=(after.get("set_calls_total") or 0) - (before.get("set_calls_total") or 0))
+            mined.add(tuple(t.get("cursor_block") or ()))
+        trial("rmb_hold_right", hold_mouse("right", 3.0), aim_px=(px_per_unit, 0))
+        # 3) UI / interaction candidates (effects unverified). The last run showed that
+        # esc does not close the R/C panels, so each key is pressed again to close.
         for key in ("tab", "e", "f", "q", "r", "c"):
             trial(f"key_{key}", tap(key))
-            trial(f"key_{key}_close", tap("esc") if key in ("r", "c") else tap(key))
+            trial(f"key_{key}_close", tap(key))
         rep["ok"] = True
     except Exception as e:  # noqa: BLE001
         rep["error"] = f"{type(e).__name__}: {str(e)[:300]}"

@@ -72,6 +72,7 @@ namespace CUNeural.Bridge
             _mainThreadId = Thread.CurrentThread.ManagedThreadId;
             var trace = Environment.GetEnvironmentVariable("CUNEURAL_TRACE");
             if (!string.IsNullOrEmpty(trace) && trace != "off") InstallTrace(trace);
+            InstallBlockHooks();
             _running = true;
             _server = new Thread(Serve) { IsBackground = true, Name = "CUNeuralBridge" };
             _server.Start();
@@ -94,6 +95,135 @@ namespace CUNeural.Bridge
         // Note: _running stays true here on purpose; if the game destroys the BepInEx manager
         // object (use HideManagerGameObject=true), the network thread must still answer "alive".
         void OnDestroy() { Logger.LogWarning("bridge component destroyed at frame " + Time.frameCount + " (Update will stop)"); }
+
+        // ---- terrain signals (mining verification) ------------------------------------------
+        // Counts calls of the world's block damage / block set methods (postfix, any overload)
+        // and probes the block grid around the player. Values are counts only; which call means
+        // "a block was mined" is decided by recorded tests, not here.
+        static int _blockDamageCalls, _blockSetCalls, _blockDamageTotal, _blockSetTotal;
+        Type _worldT;
+        MethodInfo _toBlock, _getBlock;
+        string _blockApi = "none";
+
+        void InstallBlockHooks()
+        {
+            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+                if (asm.GetName().Name == "Assembly-CSharp") _worldT = asm.GetType("WorldGeneration", false);
+            if (_worldT == null) { Logger.LogWarning("terrain: WorldGeneration not found"); return; }
+            const BindingFlags F = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+            var harmony = new Harmony("org.cuneural.bridge.terrain");
+            var dmg = new HarmonyMethod(typeof(Plugin).GetMethod("CountDamage", BindingFlags.Static | BindingFlags.NonPublic));
+            var set = new HarmonyMethod(typeof(Plugin).GetMethod("CountSet", BindingFlags.Static | BindingFlags.NonPublic));
+            int ok = 0;
+            foreach (var m in _worldT.GetMethods(F))
+            {
+                if (m.ContainsGenericParameters || m.GetMethodBody() == null) continue;
+                HarmonyMethod post = m.Name == "DamageBlock" ? dmg : (m.Name == "SetBlock" || m.Name == "SetBlockNoUpdate") ? set : null;
+                if (post == null) continue;
+                try { harmony.Patch(m, postfix: post); ok++; Logger.LogInfo("terrain hook: " + m); }
+                catch (Exception e) { Logger.LogWarning("terrain hook failed: " + m + ": " + e.Message); }
+            }
+            foreach (var m in _worldT.GetMethods(F))
+            {
+                var ps = m.GetParameters();
+                if (m.Name == "WorldToBlockPos" && ps.Length == 1 && _toBlock == null) _toBlock = m;
+                if (m.Name == "GetBlock" && ps.Length == 2 && ps[0].ParameterType == typeof(int) && ps[1].ParameterType == typeof(int)) _getBlock = m;
+            }
+            if (_getBlock == null && _toBlock != null)
+                foreach (var m in _worldT.GetMethods(F))
+                {
+                    var ps = m.GetParameters();
+                    if (m.Name == "GetBlock" && ps.Length == 1 && ps[0].ParameterType == _toBlock.ReturnType) _getBlock = m;
+                }
+            if (_getBlock != null) _blockApi = _getBlock.GetParameters().Length == 2 ? "int2" : "pos";
+            Logger.LogInfo("terrain: hooks=" + ok + " toBlock=" + _toBlock + " getBlock=" + _getBlock);
+        }
+
+        static void CountDamage() { _blockDamageCalls++; _blockDamageTotal++; }
+        static void CountSet() { _blockSetCalls++; _blockSetTotal++; }
+
+        static int Coord(object v, string axis)
+        {
+            if (v == null) return int.MinValue;
+            var t = v.GetType();
+            var f = t.GetField(axis);
+            if (f != null) return Convert.ToInt32(f.GetValue(v));
+            var p = t.GetProperty(axis);
+            return p != null ? Convert.ToInt32(p.GetValue(v, null)) : int.MinValue;
+        }
+
+        // Converts a world point to block coordinates using the game's own method.
+        bool BlockAt(object world, Vector3 w, out int bx, out int by)
+        {
+            bx = by = int.MinValue;
+            if (_toBlock == null) return false;
+            var pt = _toBlock.GetParameters()[0].ParameterType;
+            object arg = pt == typeof(Vector2) ? (object)(Vector2)w : pt == typeof(Vector3) ? (object)w : null;
+            if (arg == null) return false;
+            object r;
+            try { r = _toBlock.Invoke(_toBlock.IsStatic ? null : world, new[] { arg }); } catch { return false; }
+            bx = Coord(r, "x"); by = Coord(r, "y");
+            return bx != int.MinValue && by != int.MinValue;
+        }
+
+        object GetBlock(object world, int x, int y)
+        {
+            object target = _getBlock.IsStatic ? null : world;
+            if (_blockApi == "int2") return _getBlock.Invoke(target, new object[] { x, y });
+            var pt = _getBlock.GetParameters()[0].ParameterType;
+            var pos = Activator.CreateInstance(pt);
+            var boxed = (object)pos;
+            var fx = pt.GetField("x") ; var fy = pt.GetField("y");
+            if (fx != null && fy != null) { fx.SetValue(boxed, x); fy.SetValue(boxed, y); }
+            else
+            {
+                var px = pt.GetProperty("x"); var py = pt.GetProperty("y");
+                if (px == null || py == null) return null;
+                px.SetValue(boxed, x, null); py.SetValue(boxed, y, null);
+            }
+            return _getBlock.Invoke(target, new[] { boxed });
+        }
+
+        static bool Solid(object b)
+        {
+            if (b == null) return false;
+            if (b is int || b is short || b is byte || b is ushort || b is long) return Convert.ToInt64(b) != 0;
+            if (b is bool) return (bool)b;
+            return true;
+        }
+
+        const int BlockWindow = 3;  // (2*3+1)^2 = 49 blocks around the player
+
+        void Terrain(StringBuilder sb, Vector3 player, Vector3? cursor)
+        {
+            sb.Append(",\"terrain\":{\"api\":").Append(Json.Str(_blockApi))
+              .Append(",\"damage_calls_total\":").Append(_blockDamageTotal)
+              .Append(",\"set_calls_total\":").Append(_blockSetTotal);
+            var worlds = _worldT == null ? new UnityEngine.Object[0] : UnityEngine.Object.FindObjectsOfType(_worldT);
+            int px, py;
+            if (worlds.Length == 1 && _getBlock != null && BlockAt(worlds[0], player, out px, out py))
+            {
+                int solid = 0, errors = 0;
+                for (int dx = -BlockWindow; dx <= BlockWindow; dx++)
+                    for (int dy = -BlockWindow; dy <= BlockWindow; dy++)
+                    {
+                        try { if (Solid(GetBlock(worlds[0], px + dx, py + dy))) solid++; } catch { errors++; }
+                    }
+                sb.Append(",\"player_block\":[").Append(px).Append(",").Append(py).Append("]")
+                  .Append(",\"solid_near\":").Append(errors > 0 ? "null" : solid.ToString())
+                  .Append(",\"window\":").Append(2 * BlockWindow + 1);
+                int cx, cy;
+                if (cursor.HasValue && BlockAt(worlds[0], cursor.Value, out cx, out cy))
+                {
+                    object cb = null;
+                    try { cb = GetBlock(worlds[0], cx, cy); } catch { }
+                    sb.Append(",\"cursor_block\":[").Append(cx).Append(",").Append(cy).Append("]")
+                      .Append(",\"cursor_solid\":").Append(Solid(cb) ? "true" : "false");
+                }
+            }
+            else sb.Append(",\"n_worlds\":").Append(worlds.Length);
+            sb.Append("}");
+        }
 
         // ---- stall tracer (diagnostics only; enabled with CUNEURAL_TRACE=lifecycle|all) ----------
         // Records which game methods the main thread has entered but not exited. A watchdog
@@ -447,6 +577,13 @@ namespace CUNeural.Bridge
                       .Append(",\"screen_px\":[").Append(Screen.width).Append(",").Append(Screen.height).Append("]");
                 }
                 else sb.Append(",\"player_screen\":null");
+                Vector3? cursorWorld = null;
+                if (cam != null)
+                {
+                    var mp2 = Input.mousePosition;
+                    cursorWorld = cam.ScreenToWorldPoint(new Vector3(mp2.x, mp2.y, -cam.transform.position.z));
+                }
+                Terrain(sb, pos, cursorWorld);
                 foreach (var s in BodySignals)
                     sb.Append(",").Append(Json.Str(s[0])).Append(":").Append(Json.Val(Read(body, bodyT, s[1])));
                 sb.Append(",\"limbs\":[");
@@ -466,6 +603,8 @@ namespace CUNeural.Bridge
                 sb.Append("]");
                 sb.Append(",\"since_last\":{\"frames\":").Append(_accFrames)
                   .Append(",\"airborne_frames\":").Append(_accAirFrames)
+                  .Append(",\"block_damage_calls\":").Append(_blockDamageCalls)
+                  .Append(",\"block_set_calls\":").Append(_blockSetCalls)
                   .Append(",\"max_rise\":").Append(_accInit ? Json.Num(_accMaxY - _accStartY) : "null")
                   .Append(",\"max_drop\":").Append(_accInit ? Json.Num(_accStartY - _accMinY) : "null")
                   .Append(",\"legacy_input\":").Append(_legacyInputBroken ? "null" : "{\"space\":" + _keyFrames[0] + ",\"w\":" + _keyFrames[1]
@@ -474,6 +613,7 @@ namespace CUNeural.Bridge
                 for (int i = 0; i < _keyFrames.Length; i++) _keyFrames[i] = 0;
                 _accInit = false;
                 _accFrames = _accAirFrames = 0;
+                _blockDamageCalls = _blockSetCalls = 0;
             }
             sb.Append("}");
         }
