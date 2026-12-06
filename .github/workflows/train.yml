@@ -8,7 +8,7 @@ on:
         default: mock
       scenario:
         type: choice
-        options: [training, expedition, exploration, local-smoke, local-soak]
+        options: [training, expedition, exploration, exploration-eval, local-smoke, local-soak]
         default: training
       model:
         type: choice
@@ -36,7 +36,7 @@ on:
         type: string
         required: false
       resume_run:
-        description: Previous successful run ID in this repository
+        description: Previous run ID with a compatible checkpoint artifact
         type: string
         required: false
   push:
@@ -258,19 +258,27 @@ jobs:
             throw 'Checkpoint did not advance after restarting the launcher.'
           }
       - name: Record two fresh expeditions
-        if: inputs.mode == 'vision-windows' && inputs.scenario == 'local-soak'
+        if: inputs.mode == 'vision-windows' && (inputs.scenario == 'local-soak' || inputs.scenario == 'exploration-eval')
         env:
           GAME_EXE: ${{ secrets.GAME_EXE }}
         run: |
+          $recordPython = 'python'
+          $env:CUNEURAL_CHECKPOINT = 'runs/resume/latest.zip'
+          if ($env:SCENARIO -eq 'local-soak') {
+            $recordPython = '.\.venv\Scripts\python.exe'
+            $env:CUNEURAL_CHECKPOINT = 'runs/vision/latest.zip'
+          }
+          if (!(Test-Path -LiteralPath $env:CUNEURAL_CHECKPOINT -PathType Leaf)) {
+            throw 'A compatible exploration checkpoint is required. Supply its run ID in resume_run.'
+          }
           $env:SCENARIO = 'exploration-eval'
-          $env:CUNEURAL_CHECKPOINT = 'runs/vision/latest.zip'
           foreach ($record in @('eval-1', 'eval-2')) {
             $env:CUNEURAL_RECORD_OUT = Join-Path runs/vision $record
-            & .\.venv\Scripts\python.exe -m scripts.run_windows
+            & $recordPython -m scripts.run_windows
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
       - name: Start game on Windows
-        if: inputs.scenario != 'local-smoke' && inputs.scenario != 'local-soak'
+        if: inputs.scenario != 'local-smoke' && inputs.scenario != 'local-soak' && inputs.scenario != 'exploration-eval'
         env:
           GAME_EXE: ${{ secrets.GAME_EXE }}
         run: python -m scripts.run_windows
