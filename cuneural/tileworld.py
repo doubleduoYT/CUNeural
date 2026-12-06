@@ -39,6 +39,9 @@ class TileWorldConfig:
     jump_height: int = 2
     obstacles: int = 6
     fall_hurt: int = 5             # falling this many cells or more counts as a hard fall
+    scenario: str = "random"       # "random" | "chambers" (mining curriculum)
+    damage_persists: bool = False  # False: damage resets unless the block is hit again in the next step
+    level: int = 1                 # chambers difficulty 1..4
 
     @classmethod
     def from_dict(cls, d: dict) -> "TileWorldConfig":
@@ -48,7 +51,7 @@ class TileWorldConfig:
 class TileWorld:
     """Backend: ``reset(rng) -> (frame, state)``; ``step(decoded) -> (frame, state)``."""
 
-    verified = frozenset({"pos_x", "pos_y", "terrain_removed", "max_drop"})  # true by construction in the mock
+    verified = frozenset({"pos_x", "pos_y", "terrain_removed", "block_damage", "max_drop"})  # true by construction in the mock
 
     def __init__(self, cfg: Optional[TileWorldConfig] = None):
         self.cfg = cfg or TileWorldConfig()
@@ -56,6 +59,61 @@ class TileWorld:
 
     # -- generation ------------------------------------------------------------------
     def reset(self, rng: np.random.Generator):
+        if self.cfg.scenario == "chambers":
+            return self._reset_chambers(rng)
+        self.start_box = None
+        return self._reset_random(rng)
+
+    def _reset_chambers(self, rng: np.random.Generator):
+        """Enclosed start chamber (like the drop pod) that can only be left by mining.
+
+        level 1: chamber 3 wide, 1-thick dirt plugs at walking height on both sides
+        level 2: chamber 3-9 wide, plugs 2-3 thick, player anywhere inside
+        level 3: rock side walls; the chamber floor is dirt over a lower cave (dig down)
+        level 4: level 2 or 3 at random, then two more sealed walls on each side
+        """
+        c, lvl = self.cfg, self.cfg.level
+        if lvl >= 4:
+            lvl = int(rng.choice([2, 3]))
+        g = np.full((c.height, c.width), ROCK, dtype=np.int8)
+        f = c.height - 8                     # first floor row of the upper corridor
+        g[2:f, 1:-1] = AIR                   # upper corridor
+        g[f + 3:f + 6, 1:-1] = AIR           # lower cave
+        g[f:f + 3, 1:-1] = DIRT              # 3-thick dirt floor between them, rock at the edges
+        g[f + 1, 1:-1] = ROCK                # ... with a rock layer in the middle (no digging down)
+        width = 3 if lvl == 1 else int(rng.integers(3, 10))
+        left = int(rng.integers(c.width // 3, 2 * c.width // 3 - width))
+        right = left + width - 1
+        thick = 1 if lvl == 1 else int(rng.integers(2, 4))
+        g[2:f, left - thick:left] = ROCK              # side walls, `thick` columns each
+        g[2:f, right + 1:right + thick + 1] = ROCK
+        if lvl in (1, 2):
+            g[f - 2:f, left - thick:left] = DIRT       # plugs at walking height
+            g[f - 2:f, right + 1:right + thick + 1] = DIRT
+        else:
+            g[f:f + 3, left:right + 1] = DIRT          # dig-down floor (rock layer removed here)
+        if self.cfg.level >= 4:                         # more sealed walls further along, both sides
+            for side in (-1, 1):
+                x2 = (right + thick + 1 if side > 0 else left - thick - 1)
+                for _ in range(2):
+                    x2 += side * int(rng.integers(4, 8))
+                    if 2 < x2 < c.width - 3:
+                        g[2:f, x2:x2 + 2] = ROCK
+                        g[f - 2:f, x2:x2 + 2] = DIRT
+        self.grid = g
+        self.px = int(rng.integers(left, right + 1))
+        self.py = f - 1
+        self.start_box = (left, right, f - 1)
+        self.removed_cells: set = set()
+        self.passed: set = set()
+        self.damage = {}
+        self.removed_total = 0
+        self.cursor = None
+        self._acc_reset()
+        self.frames = 0
+        return self.frame(), self.state(removed_delta=0)
+
+    def _reset_random(self, rng: np.random.Generator):
         c = self.cfg
         g = np.zeros((c.height, c.width), dtype=np.int8)  # row 0 is the top
         g[0, :] = ROCK
@@ -88,6 +146,8 @@ class TileWorld:
         self.grid = g
         self.px, self.py = start, floor[start] - 1
         self.grid[self.py, self.px] = AIR
+        self.removed_cells = set()
+        self.passed = set()
         self.damage: dict = {}
         self.removed_total = 0
         self.cursor = None
@@ -119,6 +179,8 @@ class TileWorld:
         if not self.grounded():
             self.py += 1
         self.frames += 1
+        if (self.px, self.py) in self.removed_cells:
+            self.passed.add((self.px, self.py))
         a = self.acc
         a["frames"] += 1
         a["airborne_frames"] += int(not self.grounded())
@@ -130,7 +192,9 @@ class TileWorld:
         tx, ty = self.px + ox, self.py + oy
         if max(abs(ox), abs(oy)) > self.cfg.reach or not (0 <= tx < self.cfg.width and 0 <= ty < self.cfg.height):
             return 0
-        self.acc["damage_calls"] += 1
+        if self.grid[ty, tx] == AIR:
+            return 0
+        self.acc["damage_calls"] += 1          # the game's damage hook fires on solid blocks
         if self.grid[ty, tx] != DIRT:
             return 0
         hp = self.damage.get((tx, ty), 0) + 1
@@ -139,6 +203,7 @@ class TileWorld:
             return 0
         self.damage.pop((tx, ty), None)
         self.grid[ty, tx] = AIR
+        self.removed_cells.add((tx, ty))
         self.acc["set_calls"] += 1
         self.removed_total += 1
         return 1
@@ -151,12 +216,26 @@ class TileWorld:
         if d.aim is not None:
             aim_cells = (int(round(d.aim[0] * self.cfg.view)), int(round(d.aim[1] * self.cfg.view)))
             self.cursor = aim_cells
+        if not self.cfg.damage_persists and self.damage:
+            keep = {}
+            if aim_cells is not None and d.mouse in ("left_hold", "left_click"):
+                cell = (self.px + aim_cells[0], self.py + aim_cells[1])
+                if cell in self.damage:
+                    keep[cell] = self.damage[cell]
+            self.damage = keep
         for t in range(d.hold_ticks):
             self._tick(d.move, d.jump and t == 0)
             if d.mouse == "left_hold" or (d.mouse == "left_click" and t == 0):
                 if aim_cells is not None:
                     removed += self._mine(aim_cells)
         return self.frame(), self.state(removed_delta=removed)
+
+    def left_start(self) -> bool:
+        if self.start_box is None:
+            return False
+        left, right, row = self.start_box
+        # out past a side wall, or down in the lower cave (a pit in the chamber floor does not count)
+        return self.px < left or self.px > right or self.py >= row + 4
 
     # -- observation ------------------------------------------------------------------
     def state(self, removed_delta: int) -> dict:
@@ -168,6 +247,8 @@ class TileWorld:
             "grounded": self.grounded(), "player_screen": [0.5, 0.5],
             "terrain_removed_delta": removed_delta,
             "terrain": {"solid_near": int(np.count_nonzero(near)), "removed_total": self.removed_total},
+            # mock-only ground truth for evaluation (never observed by the policy, never rewarded)
+            "mock_truth": {"passed_mined": len(self.passed), "left_start": self.left_start()},
             "since_last": {"frames": a["frames"], "airborne_frames": a["airborne_frames"],
                            "max_rise": float(a["start_y"] - a["min_row"]), "max_drop": float(a["max_row"] - a["start_y"]),
                            "block_damage_calls": a["damage_calls"], "block_set_calls": a["set_calls"]},

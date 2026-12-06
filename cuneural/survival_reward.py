@@ -13,6 +13,7 @@ Terms (all per step, then the total is clipped):
   stall        small penalty per step once no new cell was reached for a while.
   wall_push    penalty when a move key is held but the player does not move.
   mining       verified terrain removal events (capped), off until verified.
+  dig          small capped shaping for steps that damage a block (verified damage counter).
   vitals       capped improvements/deteriorations of verified vitals, off until verified.
   fall         verified large drop, off until verified.
   death        only if death is verified AND the context does not force the player alive.
@@ -41,6 +42,7 @@ class RewardWeights:
     stall: float = -0.01
     wall_push: float = -0.02
     mining: float = 0.3
+    dig: float = 0.01             # per step with verified block damage (shaping), capped
     vitals: float = 0.05
     fall: float = -0.5
     death: float = -2.0
@@ -58,6 +60,7 @@ class RewardConfig:
     min_move: float = 0.05                 # |dx| below this while moving = blocked
     max_step_dist: float = 40.0            # larger jumps are treated as teleports (invalid)
     mining_cap: int = 50
+    dig_cap: int = 40                      # steps of dig shaping per episode
     fall_drop: float = 12.0
     vitals_step_cap: float = 0.2
     weights: RewardWeights = field(default_factory=RewardWeights)
@@ -96,6 +99,7 @@ class SurvivalReward:
         self.blocked_dirs: set = set()
         self.stuck_episode = False
         self.mined = 0
+        self.dig_steps = 0
         self.stats = {"invalid": 0, "missing": 0, "stall_steps": 0, "wall_push_steps": 0,
                       "escapes": 0, "dead_ends": 0, "cells": 0, "mined": 0}
         if state is not None:
@@ -123,7 +127,7 @@ class SurvivalReward:
     # -- main ----------------------------------------------------------------
     def step(self, state: Optional[dict], move: str = "none") -> tuple[float, dict, dict]:
         w = self.c.weights
-        comp = {k: 0.0 for k in ("novelty", "escape", "stall", "wall_push", "mining", "vitals", "fall", "death")}
+        comp = {k: 0.0 for k in ("novelty", "escape", "stall", "wall_push", "mining", "dig", "vitals", "fall", "death")}
         comp["step"] = w.step
         info: dict = {"valid": True, "disabled": sorted(self._disabled_terms())}
 
@@ -186,6 +190,12 @@ class SurvivalReward:
                 self.stats["mined"] = self.mined
                 comp["mining"] = w.mining * n
 
+        since_d = state.get("since_last") or {}
+        if self.enabled("block_damage") and _finite(since_d.get("block_damage_calls")) \
+                and since_d["block_damage_calls"] > 0 and self.dig_steps < self.c.dig_cap:
+            self.dig_steps += 1
+            comp["dig"] = w.dig
+
         comp["vitals"] = self._vitals(state)
 
         since = state.get("since_last") or {}
@@ -215,7 +225,7 @@ class SurvivalReward:
         return self.c.weights.vitals * max(-cap, min(cap, total))
 
     def _disabled_terms(self) -> Iterable[str]:
-        need = {"novelty": ("pos_x",), "mining": ("terrain_removed",), "fall": ("max_drop", "fall_damage"),
+        need = {"novelty": ("pos_x",), "mining": ("terrain_removed",), "dig": ("block_damage",), "fall": ("max_drop", "fall_damage"),
                 "death": ("death",)}
         for term, sigs in need.items():
             if not self.enabled(*sigs):

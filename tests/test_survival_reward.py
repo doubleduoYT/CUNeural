@@ -105,3 +105,13 @@ def test_total_is_clipped():
     r = make(cell_w=1.0, weights={"novelty": 50.0})
     r.reset(st(0.5))
     assert r.step(st(1.5), "right")[0] == 1.0
+
+
+def test_dig_shaping_gated_and_capped():
+    r = make(cell_w=1.0, dig_cap=2)
+    r.reset(st(0.5))
+    s = st(0.5, since_last={"block_damage_calls": 3})
+    assert r.step(s)[1]["dig"] == 0 and "dig" in r.step(s)[2]["disabled"]
+    r = make(cell_w=1.0, dig_cap=2, verified=["pos_x", "block_damage"])
+    r.reset(st(0.5))
+    assert [r.step(s)[1]["dig"] for _ in range(3)] == [0.01, 0.01, 0.0]

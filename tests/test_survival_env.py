@@ -108,3 +108,41 @@ def test_rnd_wrapper_adds_bounded_intrinsic_reward():
         _, r, _, _, info = env.step(np.array([2, 0, 0, 0, 0, 0]))
         assert 0 <= info["reward_components"]["rnd"] <= 0.25
     assert env.action_masks().dtype == bool
+
+
+def test_reduced_actions_is_exact_static_masking():
+    from cuneural.reduced import ReducedActions
+    cfg = dict(CFG, actions=dict(CFG["actions"], verified_mouse=["none"], aim_enabled=False, verified_jump=False))
+    env = ReducedActions(SurvivalEnv(cfg))
+    env.reset(seed=0)
+    assert list(env.action_space.nvec) == [3, 1, 3, 1, 1, 1]
+    for _ in range(20):
+        _, _, _, _, info = env.step(env.action_space.sample())
+        assert info["masked_refusals"] == 0 and "left_hold" not in info["action"] and "jump" not in info["action"]
+
+
+def _solve_chamber(level, seed):
+    """Scripted test helper (not a policy): mine out to the right / down and walk."""
+    w = TileWorld(TileWorldConfig(scenario="chambers", level=level))
+    w.reset(np.random.default_rng(seed))
+    cell = 1 / w.cfg.view
+    for _ in range(80):
+        if w.left_start():
+            break
+        if level >= 3 or w.cfg.level >= 3 and w.grid[w.py + 1, w.px] == DIRT:
+            w.step(act(aim=(0, cell), mouse="left_hold", hold=2))
+        w.step(act(aim=(cell, 0), mouse="left_hold", hold=2))
+        w.step(act("right", hold=1))
+    return w
+
+
+def test_chamber_levels_are_solvable_only_by_mining():
+    for level in (1, 2, 3):
+        for seed in range(5):
+            w = TileWorld(TileWorldConfig(scenario="chambers", level=level))
+            w.reset(np.random.default_rng(seed))
+            for _ in range(30):            # walking and jumping alone never leaves the chamber
+                w.step(act("right", jump=True, hold=2)); w.step(act("left", jump=True, hold=2))
+            assert not w.left_start()
+            solved = _solve_chamber(level, seed)
+            assert solved.left_start() and len(solved.passed) >= 1, (level, seed)

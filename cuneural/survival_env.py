@@ -116,6 +116,7 @@ class SurvivalEnv(gym.Env):
         super().reset(seed=seed)
         self.steps = 0
         self.masked_refusals = 0
+        self.truth_left, self.truth_passed = False, 0
         self.frames.clear()
         frame, state = self.backend.reset(self.np_random)
         self.reward.reset(state)
@@ -137,8 +138,14 @@ class SurvivalEnv(gym.Env):
         info = {"action": d.name(), "reward_components": comp, "reward_valid": rinfo["valid"],
                 "disabled_terms": rinfo["disabled"], "source": state.get("source"),
                 "masked_refusals": self.masked_refusals}
+        truth = state.get("mock_truth")
+        if truth:
+            self.truth_left = self.truth_left or truth["left_start"]
+            self.truth_passed = truth["passed_mined"]
         if terminated or truncated:
             info["episode_stats"] = dict(self.reward.stats)
+            if truth is not None:
+                info["episode_stats"].update(mock_left_start=self.truth_left, mock_passed_mined=self.truth_passed)
         return self._observe(frame), float(r), terminated, truncated, info
 
     def render(self):

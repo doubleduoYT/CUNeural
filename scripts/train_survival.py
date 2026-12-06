@@ -1,21 +1,28 @@
 #!/usr/bin/env python3
 """Train and compare survival agents under equal conditions.
 
-Algorithms (all CNN on the same pixel observations and the same factorized actions):
-  ppo        - PPO baseline (masked sub-actions are refused by the env -> no-op)
-  maskable   - MaskablePPO (sb3-contrib), masks unverified sub-actions in the policy
-  maskable_rnd - MaskablePPO + RND intrinsic reward on pixels (training only; eval uses extrinsic reward)
-  recurrent  - RecurrentPPO with an LSTM (sb3-contrib), no masking
-  random     - masked uniform random actions (reference, not learned)
+Arms (same pixel observations, same factorized actions, same reward, same budget):
+  random            masked uniform random actions (reference, not learned)
+  ppo               PPO; masked sub-actions are refused by the env (no-op)
+  maskable          MaskablePPO (masks in the policy, no memory)
+  maskable_rnd      MaskablePPO + RND intrinsic reward (training only)
+  recurrent         RecurrentPPO with LSTM (memory, no masks)
+  recurrent_masked  RecurrentPPO on the exact static-mask reduction (memory + masks)
 
-Every report is labelled with its data source (``mock`` for the tile world, ``game``
-for the real game). Mock numbers are never real-game numbers.
+Mining curriculum (``--curriculum``): the tile world's sealed-chamber levels 1..4.
+Every ``--eval-every`` steps the arm is evaluated on held-out seeds at its current
+level and promoted when the gate passes. Everything here is MOCK and labelled so.
+
+Resumable: each arm checkpoints to <out>/<arm>/ (model + state.json); rerunning
+the same command continues from the last checkpoint; finished arms are skipped.
 """
 
 from __future__ import annotations
 
 import argparse
+import copy
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -27,29 +34,51 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from cuneural.survival_env import SurvivalEnv  # noqa: E402
 
-ALGOS = ("ppo", "maskable", "maskable_rnd", "recurrent", "random")
+ALGOS = ("random", "ppo", "maskable", "maskable_rnd", "recurrent", "recurrent_masked")
+GATE = {"left_start": 0.7, "passed_mined": 1.0}   # curriculum promotion (means over eval seeds)
 
 
-def build(algo, env, seed, device, n_steps):
-    common = dict(n_steps=n_steps, batch_size=min(256, n_steps), learning_rate=2.5e-4, ent_coef=0.01,
-                  seed=seed, device=device, verbose=0)
+def make_env(config, algo, seed):
+    def thunk():
+        from stable_baselines3.common.monitor import Monitor
+        env = SurvivalEnv(config)
+        if algo == "maskable_rnd":
+            from cuneural.intrinsic import RND
+            env = RND(env, seed=seed)
+        if algo == "recurrent_masked":
+            from cuneural.reduced import ReducedActions
+            env = ReducedActions(env)
+        env = Monitor(env)
+        env.reset(seed=seed)
+        return env
+    return thunk
+
+
+def model_cls(algo):
     if algo == "ppo":
         from stable_baselines3 import PPO
-        return PPO("CnnPolicy", env, **common)
-    if algo in ("maskable", "maskable_rnd"):
+        return PPO, "CnnPolicy"
+    if algo.startswith("maskable"):
         from sb3_contrib import MaskablePPO
-        return MaskablePPO("CnnPolicy", env, **common)
-    if algo == "recurrent":
-        from sb3_contrib import RecurrentPPO
-        return RecurrentPPO("CnnLstmPolicy", env, **common)
-    return None
+        return MaskablePPO, "CnnPolicy"
+    from sb3_contrib import RecurrentPPO
+    return RecurrentPPO, "CnnLstmPolicy"
+
+
+def build(algo, venv, seed, device, n_steps, path=None):
+    cls, policy = model_cls(algo)
+    if path is not None and Path(path).is_file():
+        return cls.load(path, env=venv, device=device)
+    return cls(policy, venv, n_steps=n_steps, batch_size=256, learning_rate=2.5e-4, ent_coef=0.01,
+               n_epochs=4, seed=seed, device=device, verbose=0)
 
 
 def evaluate(model, algo, config, seeds, deterministic=True):
     rows = []
     for seed in seeds:
-        env = SurvivalEnv(config)
+        env = make_env(config, algo, seed)().env      # unwrap Monitor
         obs, _ = env.reset(seed=seed)
+        torch.manual_seed(seed)                       # reproducible stochastic evaluation
         rng = np.random.default_rng(seed)
         lstm, start = None, np.ones((1,), dtype=bool)
         ret, done, info = 0.0, False, {}
@@ -57,77 +86,127 @@ def evaluate(model, algo, config, seeds, deterministic=True):
             if algo == "random":
                 mask, off, action = env.action_masks(), 0, []
                 for n in env.action_space.nvec:
-                    allowed = np.flatnonzero(mask[off:off + n])
-                    action.append(int(rng.choice(allowed)))
+                    action.append(int(rng.choice(np.flatnonzero(mask[off:off + n]))))
                     off += n
                 action = np.array(action)
             elif algo.startswith("maskable"):
                 action, _ = model.predict(obs, deterministic=deterministic, action_masks=env.action_masks())
-            elif algo == "recurrent":
+            elif algo.startswith("recurrent"):
                 action, lstm = model.predict(obs, state=lstm, episode_start=start, deterministic=deterministic)
                 start = np.zeros((1,), dtype=bool)
             else:
                 action, _ = model.predict(obs, deterministic=deterministic)
             obs, r, term, trunc, info = env.step(action)
-            ret += r
+            ret += r - info.get("reward_components", {}).get("rnd", 0.0)   # extrinsic return only
             done = term or trunc
-        stats = info["episode_stats"]
-        rows.append({"seed": seed, "return": round(ret, 3), "cells": stats["cells"], "mined": stats["mined"],
-                     "escapes": stats["escapes"], "wall_push_steps": stats["wall_push_steps"],
-                     "stall_steps": stats["stall_steps"], "dead_ends": stats["dead_ends"],
-                     "masked_refusals": info["masked_refusals"], "source": info["source"]})
+        st = info["episode_stats"]
+        rows.append({"seed": seed, "return": round(ret, 3), "cells": st["cells"], "mined": st["mined"],
+                     "escapes": st["escapes"], "wall_push_steps": st["wall_push_steps"],
+                     "stall_steps": st["stall_steps"], "left_start": float(st.get("mock_left_start", 0)),
+                     "passed_mined": st.get("mock_passed_mined", 0), "masked_refusals": info["masked_refusals"]})
         env.close()
-    keys = ("return", "cells", "mined", "escapes", "wall_push_steps", "stall_steps", "masked_refusals")
+    keys = [k for k in rows[0] if k != "seed"]
     return {"per_seed": rows, "mean": {k: round(float(np.mean([r[k] for r in rows])), 3) for k in keys},
             "std": {k: round(float(np.std([r[k] for r in rows])), 3) for k in keys}}
+
+
+def level_config(config, level):
+    c = copy.deepcopy(config)
+    c.setdefault("tileworld", {}).update(scenario="chambers", level=level)
+    return c
+
+
+def run_arm(algo, train_seed, args, config, out, device, eval_seeds):
+    arm_dir = out / f"{algo}_seed{train_seed}"
+    arm_dir.mkdir(parents=True, exist_ok=True)
+    state_path = arm_dir / "state.json"
+    state = json.loads(state_path.read_text()) if state_path.exists() else {"steps": 0, "level": args.start_level,
+                                                                            "evals": [], "wall": 0.0}
+    if state.get("done"):
+        return state
+    if algo == "random":
+        levels = range(args.start_level, 5) if args.curriculum else [None]
+        for lvl in levels:
+            cfg = level_config(config, lvl) if lvl else config
+            res = evaluate(None, algo, cfg, eval_seeds)
+            state["evals"].append({"steps": 0, "level": lvl, "mean": res["mean"], "std": res["std"]})
+            print(f"random level={lvl} det={res['mean']}", flush=True)
+        state["done"] = True
+        state_path.write_text(json.dumps(state, indent=2))
+        return state
+    from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv
+
+    def venv_for(level):
+        cfg = level_config(config, level) if args.curriculum else config
+        thunks = [make_env(cfg, algo, train_seed * 1000 + i) for i in range(args.n_envs)]
+        return (SubprocVecEnv(thunks) if args.subproc else DummyVecEnv(thunks)), cfg
+
+    venv, cfg = venv_for(state["level"])
+    ckpt = arm_dir / "model.zip"
+    model = build(algo, venv, train_seed, device, args.n_steps, ckpt if state["steps"] else None)
+    while state["steps"] < args.steps:
+        chunk = min(args.eval_every, args.steps - state["steps"])
+        t = time.monotonic()
+        model.learn(total_timesteps=chunk, reset_num_timesteps=False)
+        state["wall"] += time.monotonic() - t
+        state["steps"] += chunk
+        # Primary: the stochastic policy as trained (seeded); deterministic argmax reported alongside.
+        res = evaluate(model, algo, cfg, eval_seeds, deterministic=False)
+        det = evaluate(model, algo, cfg, eval_seeds, deterministic=True)["mean"]
+        state["evals"].append({"steps": state["steps"], "level": state["level"] if args.curriculum else None,
+                               "mean": res["mean"], "std": res["std"], "deterministic": det})
+        model.save(ckpt)
+        short = lambda m: {k: m[k] for k in ("left_start", "passed_mined", "mined", "cells", "wall_push_steps")}  # noqa: E731
+        msg = (f"{algo}/seed{train_seed} steps={state['steps']} level={state['level']} "
+               f"sto={short(res['mean'])} det={short(det)}")
+        if args.curriculum:
+            m = res["mean"]
+            if all(m[k] >= v for k, v in GATE.items()) and state["level"] < 4:
+                state["level"] += 1
+                msg += f"  -> PROMOTED to level {state['level']}"
+                venv.close()
+                venv, cfg = venv_for(state["level"])
+                model.set_env(venv)
+        state["fps"] = round(state["steps"] / max(state["wall"], 1e-6), 1)
+        state_path.write_text(json.dumps(state, indent=2))
+        print(msg, f"fps={state['fps']}", flush=True)
+    venv.close()
+    state["done"] = True
+    state_path.write_text(json.dumps(state, indent=2))
+    return state
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default="configs/mock-survival.json")
-    ap.add_argument("--algos", default="random,ppo,maskable,recurrent")
-    ap.add_argument("--steps", type=int, default=20000)
-    ap.add_argument("--n-steps", type=int, default=512)
-    ap.add_argument("--train-seeds", default="0")
+    ap.add_argument("--algos", default="random,maskable,recurrent,recurrent_masked")
+    ap.add_argument("--steps", type=int, default=100000)
+    ap.add_argument("--n-steps", type=int, default=128, help="rollout length per env")
+    ap.add_argument("--n-envs", type=int, default=8)
+    ap.add_argument("--subproc", action="store_true")
+    ap.add_argument("--threads", type=int, default=0, help="torch threads (0 = all cores)")
+    ap.add_argument("--train-seeds", default="0,1")
     ap.add_argument("--eval-seeds", default="100,101,102,103,104,105,106,107")
+    ap.add_argument("--eval-every", type=int, default=20000)
+    ap.add_argument("--curriculum", action="store_true", help="mining curriculum (chambers levels 1..4)")
+    ap.add_argument("--start-level", type=int, default=1)
     ap.add_argument("--device", default="auto", help="auto|cpu|cuda")
     ap.add_argument("--out", default="runs/survival")
     args = ap.parse_args()
+    torch.set_num_threads(args.threads or os.cpu_count() or 1)
     config = json.loads(Path(args.config).read_text())
     device = ("cuda" if torch.cuda.is_available() else "cpu") if args.device == "auto" else args.device
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     eval_seeds = [int(s) for s in args.eval_seeds.split(",")]
     report = {"config": args.config, "data_source": "mock" if config["backend"] == "tileworld" else "game",
-              "device": device, "train_steps": args.steps, "eval_seeds": eval_seeds, "results": {}}
+              "curriculum": args.curriculum, "device": device, "train_steps": args.steps, "eval_seeds": eval_seeds,
+              "n_envs": args.n_envs, "results": {}}
     for algo in args.algos.split(","):
         assert algo in ALGOS, algo
         for train_seed in [int(s) for s in args.train_seeds.split(",")]:
-            key = f"{algo}/seed{train_seed}"
-            t0 = time.monotonic()
-            model = None
-            if algo != "random":
-                from stable_baselines3.common.monitor import Monitor
-                base_env = SurvivalEnv(config)
-                if algo == "maskable_rnd":
-                    from cuneural.intrinsic import RND
-                    base_env = RND(base_env, seed=train_seed)
-                env = Monitor(base_env)
-                env.reset(seed=train_seed)
-                model = build(algo, env, train_seed, device, args.n_steps)
-                model.learn(total_timesteps=args.steps)
-                path = out / f"{algo}_seed{train_seed}.zip"
-                model.save(path)
-                env.close()
-            wall = time.monotonic() - t0
-            res = evaluate(model, algo, config, eval_seeds)
-            if model is not None:
-                res["stochastic"] = evaluate(model, algo, config, eval_seeds, deterministic=False)["mean"]
-            res.update(wall_seconds=round(wall, 1), steps_per_second=round(args.steps / max(wall, 1e-6), 1)
-                       if model else None, learned=model is not None)
-            report["results"][key] = res
-            print(key, "det", json.dumps(res["mean"]), "sto", json.dumps(res.get("stochastic")), f"{wall:.0f}s",
-                  flush=True)
+            st = run_arm(algo, train_seed, args, config, out, device, eval_seeds)
+            report["results"][f"{algo}/seed{train_seed}"] = st
             (out / "report.json").write_text(json.dumps(report, indent=2))
     return 0
 
