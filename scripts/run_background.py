@@ -562,11 +562,14 @@ def main():
                         comp=info["reward_components"]
                         hazard=shaping["water"]
                         comp.update(stamina=feedback["stamina_reward"],exertion=feedback["exertion_cost"],
-                            water=hazard["water_cost"],oxygen=hazard["oxygen_cost"])
+                            water=hazard["water_cost"],oxygen=hazard["oxygen_cost"],
+                            injury=hazard["injury_cost"],fall_risk=hazard["fall_cost"])
                         if hazard["water_before"] is True or hazard["water_after"] is True:
                             # Survival takes precedence over depth or mining while wet.
-                            comp["depth"]=comp["mining"]=0.
-                        if feedback["resting"] and hazard["water_before"] is not True and not hazard["oxygen_risk"]:
+                            comp["depth"]=comp["mining"]=comp["novelty"]=0.
+                        if hazard["fall_cost"]<0 or hazard["injury_cost"]<-.05:
+                            comp["depth"]=0.
+                        if feedback["resting"] and hazard["water_before"] is not True and hazard["water_after"] is not True and not hazard["oxygen_risk"]:
                             comp["stall"]=0.
                         reward=float(np.clip(sum(comp.values()),-1,1))
                     else:
@@ -648,7 +651,8 @@ def main():
                     emit(event="water_progress",**hazard)
                     emit(event="survival_progress",exertion_proxy=stamina.exertion_proxy(after),**feedback)
                     local_snapshot()
-                emit(event="terrain_progress", depth_reward=shaping["depth"], escape_reward=shaping["escape"], **details)
+                emit(event="terrain_progress", depth_reward=shaping["depth"], escape_reward=shaping["escape"],
+                    frontier_invalid=frontier.invalid,frontier_cell=frontier.frontier,**details)
             last_frame = result["frame"]
             last = after
             return image, after
