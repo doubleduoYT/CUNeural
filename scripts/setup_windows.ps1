@@ -2,7 +2,11 @@ $ErrorActionPreference = 'Stop'
 Push-Location (Split-Path -Parent $PSScriptRoot)
 try {
     if (-not (Test-Path '.venv\Scripts\python.exe')) {
-        py -3.11 -m venv .venv
+        if ($env:CUNEURAL_BASE_PYTHON) {
+            & $env:CUNEURAL_BASE_PYTHON -m venv .venv
+        } else {
+            py -3.11 -m venv .venv
+        }
         if ($LASTEXITCODE -ne 0) { throw 'Install Python 3.11 with the Windows py launcher first.' }
     }
     $python = '.\.venv\Scripts\python.exe'

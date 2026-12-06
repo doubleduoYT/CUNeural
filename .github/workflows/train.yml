@@ -169,6 +169,8 @@ jobs:
           python-version: '3.11'
       - if: inputs.mode == 'calibrate-windows'
         run: python -m pip install opencv-python-headless mss pyautogui gdown google-auth
+      - if: inputs.mode == 'vision-windows' && inputs.scenario == 'local-smoke'
+        run: python -m pip install gdown google-auth
       - if: inputs.mode == 'vision-windows' && inputs.scenario != 'local-smoke'
         run: |
           python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.7.1
@@ -221,6 +223,7 @@ jobs:
           $exe = $env:GAME_EXE
           if (-not $exe) { $exe = 'Casualties Unknown/CasualtiesUnknown.exe' }
           $game = Join-Path private/game $exe
+          $env:CUNEURAL_BASE_PYTHON = (Get-Command python).Source
           powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File scripts/start_windows.ps1 -GameExe "$game" -Checkpoint runs/resume/latest.zip -Out runs/vision -Hours 0.15 -ChunkSteps 64 -MaxSteps 64 -SaveEvery 64
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File scripts/start_windows.ps1 -Out runs/vision -Hours 0.15 -ChunkSteps 64 -MaxSteps 64 -SaveEvery 64
