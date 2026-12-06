@@ -209,7 +209,8 @@ class Vision:
         state = self.detect(frame)
         known = any(state.get(key, False) for key in ("playing", "death", "goal", "menu"))
         self.lost_frames = 0 if known else self.lost_frames + 1
-        if self.lost_frames >= self.settings.get("max_lost_frames", 30):
+        capture_lost = self.lost_frames >= self.settings.get("max_lost_frames", 30)
+        if capture_lost and not self.settings.get("stop_on_lost_capture"):
             raise RuntimeError("Gameplay capture no longer matches any calibrated state.")
         active = {name for name in self.progress_detectors if state[name]}
         progress = len(active - self.paid_signals) if state["playing"] else 0
@@ -218,7 +219,7 @@ class Vision:
         injury = state.get("injury", False) and not self.last_state.get("injury", False)
         self.last_state = state
         return frame, {
-            "progress": progress, "injury": injury,
+            "progress": progress, "injury": injury, "capture_lost": capture_lost,
             "death": state.get("death", False), "goal": state.get("goal", False),
             "detected": state, "death_cause": "unknown" if state.get("death") else None,
         }

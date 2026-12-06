@@ -2,7 +2,7 @@ import argparse
 import hashlib
 import json
 import time
-from collections import deque
+from collections import Counter, deque
 from functools import partial
 from pathlib import Path
 
@@ -231,6 +231,9 @@ def run_episode(env, agent, seed, writer=None, until=None, model_label="random")
     first = np.ones(1, dtype=bool)
     reward = 0.0
     info = {}
+    action_counts = Counter()
+    right_actions = {entry["name"] for entry in env.actions if "d" in entry.get("keys", [])}
+    right_streak = longest_right_streak = 0
     while not ended and (until is None or time.monotonic() < until):
         inference = time.perf_counter()
         if agent:
@@ -244,7 +247,11 @@ def run_episode(env, agent, seed, writer=None, until=None, model_label="random")
         observation, reward, terminated, truncated, info = env.step(action)
         total += reward
         ended = terminated or truncated
-        history.append(info["action"])
+        name = info["action"]
+        history.append(name)
+        action_counts[name] += 1
+        right_streak = right_streak + 1 if name in right_actions else 0
+        longest_right_streak = max(longest_right_streak, right_streak)
         if writer:
             frame = cv2.cvtColor(env.render(), cv2.COLOR_RGB2BGR)
             frame = cv2.copyMakeBorder(frame, 0, 56, 0, 0, cv2.BORDER_CONSTANT)
@@ -253,7 +260,7 @@ def run_episode(env, agent, seed, writer=None, until=None, model_label="random")
                 f'{item["name"]}={prob:.2f}' for item, prob in zip(env.actions, probabilities)
             )
             lines = [
-                f'{env.config["backend"]} | stage {env.config["stage"]} | {model_label} | {info["action"]} | {reward:+.2f}',
+                f'{env.config.get("scenario", env.config["backend"])} | stage {env.config["stage"]} | {model_label} | {info["action"]} | {reward:+.3f}',
                 scores + " | " + " ".join(history),
             ]
             for index, line in enumerate(lines):
@@ -267,16 +274,30 @@ def run_episode(env, agent, seed, writer=None, until=None, model_label="random")
     return {
         "record_offset": time.monotonic() - writer.start if writer else None,
         "seed": seed, "return": total, "steps": len(elapsed_inference),
+        "action_counts": dict(action_counts),
+        "right_input_fraction": sum(action_counts[name] for name in right_actions) / max(1, len(elapsed_inference))
+        if right_actions else None,
+        "longest_right_streak": longest_right_streak if right_actions else None,
         "seconds": time.monotonic() - started,
         "inference_ms": 1000 * float(np.mean(elapsed_inference)) if elapsed_inference else None,
         "goal": info.get("goal", False), "death_cause": info.get("death_cause"),
         "distance": info.get("distance"), "terminal": ended,
+        "capture_lost": info.get("capture_lost", False),
     }
 
 
 def evaluate(args, config, base, metadata):
+    expected = metadata.copy()
+    if args.checkpoint_profile:
+        source = json.loads(args.checkpoint_profile.read_text())
+        for key in ("backend", "actions", "frame_size", "stack", "tick_seconds"):
+            if source.get(key) != config.get(key):
+                raise ValueError(f"Checkpoint profile has incompatible {key}.")
+        expected.update(stage=source["stage"],
+                        profile_sha256=fingerprint(source, args.checkpoint_profile.resolve().parent))
+
     def load(checkpoint):
-        if json.loads(checkpoint.with_suffix(".json").read_text()) != metadata:
+        if json.loads(checkpoint.with_suffix(".json").read_text()) != expected:
             raise ValueError("Checkpoint and profile differ.")
         policy = ALGORITHMS[args.model][0].load(checkpoint, device=args.device)
         policy.set_random_seed(args.seed)
@@ -294,6 +315,8 @@ def evaluate(args, config, base, metadata):
             while time.monotonic() < until:
                 row = run_episode(env, agent, args.seed + len(rows), writer, until, args.model if agent else "random")
                 rows.append(row)
+                if args.single_episode:
+                    break
         else:
             policies = {"random": None}
             if agent:
@@ -320,7 +343,9 @@ def evaluate(args, config, base, metadata):
             "mean_inference_ms": float(np.mean([row["inference_ms"] for row in group if row["inference_ms"] is not None]))
             if any(row["inference_ms"] is not None for row in group) else None,
         }
-    write_json(args.out / "evaluation.json", {**metadata, "summary": groups, "episodes": rows})
+    write_json(args.out / "evaluation.json", {**metadata, "scenario": config.get("scenario"),
+                                              "checkpoint_profile": expected if agent else None,
+                                              "summary": groups, "episodes": rows})
     print(json.dumps(groups), flush=True)
 
 
@@ -337,13 +362,17 @@ def main():
     parser.add_argument("--seconds", type=float, default=0)
     parser.add_argument("--episodes", type=int, default=10)
     parser.add_argument("--save-every", type=int, default=1024)
+    parser.add_argument("--single-episode", action="store_true", help="End a recording at the first episode boundary.")
     parser.add_argument("--checkpoint", type=Path)
+    parser.add_argument("--checkpoint-profile", type=Path, help="Identity of the source profile for a cross-scenario recording.")
     parser.add_argument("--previous", type=Path, help="Compare a previous checkpoint on the same evaluation seeds.")
     args = parser.parse_args()
     if min(args.steps, args.threads, args.episodes, args.save_every) < 1 or args.seconds < 0:
         parser.error("Invalid limits.")
     if args.previous and args.command != "evaluate":
         parser.error("--previous is available for evaluate only.")
+    if args.checkpoint_profile and (args.command != "record" or not args.checkpoint):
+        parser.error("--checkpoint-profile requires record with a checkpoint.")
     if args.command == "record" and args.seconds <= 0:
         parser.error("record requires --seconds > 0.")
     args.out.mkdir(parents=True, exist_ok=True)

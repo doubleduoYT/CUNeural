@@ -110,11 +110,13 @@ def main():
                 print(json.dumps(diagnostics), flush=True)
                 (out / "calibration.json").write_text(json.dumps(diagnostics, indent=2))
             return
+        tutorial = Path("configs/cu-1.0.1-windows-training.json")
+        expedition = os.environ.get("SCENARIO") == "expedition"
         profile = Path("private/profile/vision.json")
         if not profile.is_file():
             if profile.parent.exists():
                 raise FileNotFoundError("Profile ZIP must contain vision.json at its root.")
-            profile = Path("configs/cu-1.0.1-windows-training.json")
+            profile = Path("configs/cu-1.0.1-windows-expedition.json") if expedition else tutorial
 
         base = (
             sys.executable, "-m", "cuneural.cli", "{command}", "--config", str(profile),
@@ -140,8 +142,13 @@ def main():
         resume = ()
         if os.environ.get("RESUME_RUN"):
             resume = ("--checkpoint", "runs/resume/latest.zip")
-        cli("train", "--steps", str(steps), "--seconds", str(seconds), "--save-every", "128", *resume)
-        cli("record", "--checkpoint", str(out / "latest.zip"), "--seconds", str(duration))
+        if expedition:
+            if not resume:
+                raise ValueError("Expedition recording requires the source training run ID.")
+            cli("record", *resume, "--checkpoint-profile", str(tutorial), "--single-episode", "--seconds", str(duration))
+        else:
+            cli("train", "--steps", str(steps), "--seconds", str(seconds), "--save-every", "128", *resume)
+            cli("record", "--checkpoint", str(out / "latest.zip"), "--seconds", str(duration))
     finally:
         if process.poll() is None:
             process.terminate()
@@ -150,7 +157,12 @@ def main():
     ffmpeg = ("ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error")
     codec = ("-c:v", "libx264", "-preset", "fast", "-pix_fmt", "yuv420p")
     run(*ffmpeg, "-i", str(out / "capture.avi"), *codec, str(out / "play.mp4"))
-    run(sys.executable, "scripts/verify_replay.py", str(out), str(duration))
+    verified_duration = duration
+    if expedition:
+        episode = json.loads((out / "evaluation.json").read_text())["episodes"][0]
+        if episode["terminal"]:
+            verified_duration = min(duration, episode["seconds"])
+    run(sys.executable, "scripts/verify_replay.py", str(out), str(verified_duration))
     run(*ffmpeg, "-i", str(out / "play.mp4"), "-vf", "setpts=0.1*PTS", "-r", "15", *codec, str(out / "timelapse.mp4"))
     run(sys.executable, "scripts/event_clips.py", str(out))
 

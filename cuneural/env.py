@@ -55,7 +55,7 @@ class Survivor(gym.Env):
         info.update(action=selected["name"], reward_components=components)
         return (
             self.observe(frame), float(sum(components.values())), terminated,
-            self.steps >= self.config["episode_steps"] and not terminated, info,
+            bool(self.steps >= self.config["episode_steps"] or info.get("capture_lost")) and not terminated, info,
         )
 
     def render(self):

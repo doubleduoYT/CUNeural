@@ -6,6 +6,10 @@ on:
         type: choice
         options: [mock, calibrate, vision, calibrate-windows, vision-windows]
         default: mock
+      scenario:
+        type: choice
+        options: [training, expedition]
+        default: training
       model:
         type: choice
         options: [cnn, mlp, lstm]
@@ -155,6 +159,7 @@ jobs:
       TRAIN_SECONDS: ${{ inputs.train_seconds }}
       RECORD_SECONDS: ${{ inputs.record_seconds }}
       RESUME_RUN: ${{ inputs.resume_run }}
+      SCENARIO: ${{ inputs.scenario }}
       CALIBRATION_ACTIONS: ${{ inputs.calibration_actions }}
       WIDESCREEN_PROBE: ${{ inputs.widescreen_probe }}
     steps:
