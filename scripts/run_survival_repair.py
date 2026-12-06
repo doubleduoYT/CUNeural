@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import socket
 import sys
+import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -128,6 +129,8 @@ def main():
     user32 = ctypes.windll.user32
     user32.GetForegroundWindow.restype = wintypes.HWND
     user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    user32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
     user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
     user32.GetAsyncKeyState.restype = ctypes.c_short
     def down(vk):
@@ -140,9 +143,6 @@ def main():
     held = set()
     buttons = set()
     interrupted = False
-    first_state = None
-    confirmed_state = None
-    confirmed = False
     pg.FAILSAFE = False  # independent foreground/stop guard; release always permitted
     def release():
         for key in tuple(held):
@@ -158,8 +158,23 @@ def main():
             except Exception:
                 emit(event="warning", message="mouse release failed; stop and release manually")
 
+    stop_latched = threading.Event()
+    stop_poll_done = threading.Event()
+    def poll_stop():
+        while not stop_poll_done.wait(.025):
+            if stop_file.exists() or down(0x13) or (down(0x11) and down(0x10) and down(0x58)):
+                stop_latched.set()
+                return
+
     def stopped():
-        return stop_file.exists() or down(0x13) or (down(0x11) and down(0x10) and down(0x58))
+        return stop_latched.is_set() or stop_file.exists() or down(0x13) or (down(0x11) and down(0x10) and down(0x58))
+
+    def calibrated_window():
+        hwnd = user32.GetForegroundWindow()
+        rect, origin = wintypes.RECT(), wintypes.POINT(0, 0)
+        if not hwnd or not user32.GetClientRect(hwnd, ctypes.byref(rect)) or not user32.ClientToScreen(hwnd, ctypes.byref(origin)):
+            return False
+        return (origin.x, origin.y, rect.right-rect.left, rect.bottom-rect.top) == tuple(region)
 
     def focused():
         if proc is None or proc.poll() is not None:
@@ -198,6 +213,8 @@ def main():
             pressed = down(0x77)
             if focused() and pressed and not was_down:
                 try:
+                    if not calibrated_window():
+                        raise RuntimeError("Game client must cover primary (0,0,1024,768); set fullscreen and 100% scaling")
                     s = state()
                     time.sleep(.35)
                     if not focused():
@@ -220,6 +237,8 @@ def main():
     class GuardedSink(WindowsSink):
         def key_down(self, key):
             gate.check()
+            if not calibrated_window():
+                raise Interrupted("game capture geometry changed")
             held.add(key)
             super().key_down(key)
         def key_up(self, key):
@@ -227,6 +246,8 @@ def main():
             held.discard(key)
         def mouse_down(self, button):
             gate.check()
+            if not calibrated_window():
+                raise Interrupted("game capture geometry changed")
             buttons.add(button)
             super().mouse_down(button)
         def mouse_up(self, button):
@@ -234,6 +255,8 @@ def main():
             buttons.discard(button)
         def move_to(self, x, y):
             gate.check()
+            if not calibrated_window():
+                raise Interrupted("game capture geometry changed")
             super().move_to(x, y)
 
     try:
@@ -247,6 +270,7 @@ def main():
                                 env=dict(os.environ, CUNEURAL_BRIDGE_PORT=str(port)))
         os.environ["CUNEURAL_GAME_PID"] = str(proc.pid)
         gate = Gate(focused, stopped)
+        threading.Thread(target=poll_stop, daemon=True).start()
         bridge = BridgeClient(port=port, timeout=3)
         emit(event="phase", phase="bridge_wait")
         deadline = time.monotonic() + 120
@@ -272,6 +296,8 @@ def main():
 
         def frame():
             gate.check()
+            if not calibrated_window():
+                raise Interrupted("game capture geometry changed")
             result = np.asarray(backend.vision.screen.grab(backend.vision.region))[:, :, :3].copy()
             gate.check()
             if result.shape[:2] != (768, 1024):
@@ -384,6 +410,7 @@ def main():
             model.save(run_dir / "maskable_repair_stopped")
             emit(event="checkpoint", path=str(run_dir / "maskable_repair_stopped.zip"))
     finally:
+        stop_poll_done.set()
         release()
         if env is not None:
             env.close()
