@@ -203,7 +203,17 @@ def main():
                  damage_calls=tot(s1, "damage_calls_total") - tot(s0, "damage_calls_total"),
                  removed=tot(s1, "removed_total") - tot(s0, "removed_total"))
         shot("after_mining")
-        # 3) open-floor jump reproducibility
+        # 3) open-floor jump reproducibility (headroom = air blocks straight above the player block)
+        def headroom():
+            rows = (gs().get("terrain") or {}).get("near") or []
+            W = len(rows) // 2
+            n = 0
+            for dy in range(1, W + 1):
+                if rows[W - dy][W] == "#":
+                    break
+                n += 1
+            return n if rows else None
+        mark("headroom_before_jumps", blocks=headroom())
         for i in range(3):
             trial(f"jump_hold_0.4_{i}", ["space"], 0.4)
             time.sleep(0.6)
@@ -219,14 +229,41 @@ def main():
                 if abs(xb - xa) < 0.15:
                     return i + 1
             return None
+        def wall_site():
+            """Nearest column with a wall >= 7 blocks tall next to a standing column with >= 8 blocks
+            of headroom, from the terrain grid (row r is dy = W - r, column c is dx = c - W)."""
+            rows = (gs().get("terrain") or {}).get("near") or []
+            if not rows:
+                return None
+            W = len(rows) // 2
+            def solid(dx, dy):
+                r, c = W - dy, W + dx
+                return 0 <= r < len(rows) and 0 <= c < len(rows[r]) and rows[r][c] == "#"
+            best = None
+            for side in (1, -1):
+                for d in range(1, W):
+                    stand, wallx = side * (d - 1), side * d
+                    if all(solid(wallx, dy) for dy in range(-1, 6)) and \
+                            not any(solid(stand, dy) for dy in range(1, 9)):
+                        if best is None or d < abs(best[1]):
+                            best = ("d" if side > 0 else "a", wallx)
+                        break
+                    if solid(wallx, 0) or solid(wallx, 1):   # something lower blocks the way first
+                        break
+            return best
         wall = None
-        for key in ("d", "a"):
-            n = walk_to_wall(key)
-            mark("walk_to_wall", key=key, chunks=n)
-            if n:
-                wall = key
-                break
+        for scan in range(5):
+            site = wall_site()
+            mark("wall_site", scan=scan, site=site)
+            if site:
+                n = walk_to_wall(site[0], chunks=8)
+                mark("walk_to_wall", key=site[0], chunks=n)
+                if n:
+                    wall = site[0]
+                    break
+            hold(["d" if scan % 2 == 0 else "a"], 1.5)   # look elsewhere
         if wall:
+            mark("headroom_at_wall", blocks=headroom())
             other = "a" if wall == "d" else "d"
             y0 = gs().get("pos_y") or 0
             for i in range(4):
