@@ -33,7 +33,7 @@ def main():
     game = (root / (os.environ.get("GAME_EXE") or "Casualties Unknown/CasualtiesUnknown.exe")).resolve()
     if not game.is_relative_to(root) or not game.is_file():
         raise FileNotFoundError("Game executable is missing from the verified ZIP.")
-    out = Path("runs/vision")
+    out = Path(os.environ.get("CUNEURAL_RECORD_OUT", "runs/vision"))
     out.mkdir(parents=True, exist_ok=True)
     mode = os.environ["MODE"]
     model = os.environ["MODEL"]
@@ -116,8 +116,8 @@ def main():
             return
         tutorial = Path("configs/cu-1.0.1-windows-training.json")
         scenario = os.environ.get("SCENARIO")
-        expedition = scenario in {"expedition", "exploration"}
-        exploration = scenario == "exploration"
+        expedition = scenario in {"expedition", "exploration", "exploration-eval"}
+        exploration = scenario in {"exploration", "exploration-eval"}
         profile = Path("private/profile/vision.json")
         if not profile.is_file():
             if profile.parent.exists():
@@ -153,7 +153,10 @@ def main():
         resume = ()
         if os.environ.get("RESUME_RUN"):
             resume = ("--checkpoint", "runs/resume/latest.zip")
-        if exploration:
+        if scenario == "exploration-eval":
+            checkpoint = os.environ["CUNEURAL_CHECKPOINT"]
+            cli("record", "--checkpoint", checkpoint, "--single-episode", "--seconds", str(duration))
+        elif exploration:
             cli("train", "--steps", str(steps), "--seconds", str(seconds), "--save-every", "128", *resume)
             process.terminate()
             process.wait(timeout=10)

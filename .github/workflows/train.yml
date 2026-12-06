@@ -8,7 +8,7 @@ on:
         default: mock
       scenario:
         type: choice
-        options: [training, expedition, exploration, local-smoke]
+        options: [training, expedition, exploration, local-smoke, local-soak]
         default: training
       model:
         type: choice
@@ -169,9 +169,9 @@ jobs:
           python-version: '3.11'
       - if: inputs.mode == 'calibrate-windows'
         run: python -m pip install opencv-python-headless mss pyautogui gdown google-auth
-      - if: inputs.mode == 'vision-windows' && inputs.scenario == 'local-smoke'
+      - if: inputs.mode == 'vision-windows' && (inputs.scenario == 'local-smoke' || inputs.scenario == 'local-soak')
         run: python -m pip install gdown google-auth
-      - if: inputs.mode == 'vision-windows' && inputs.scenario != 'local-smoke'
+      - if: inputs.mode == 'vision-windows' && inputs.scenario != 'local-smoke' && inputs.scenario != 'local-soak'
         run: |
           python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.7.1
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -233,8 +233,44 @@ jobs:
               $sessions[1].from_step -ne $sessions[0].saved_step -or $sessions[1].saved_step -ne $sessions[1].from_step + 64) {
             throw "Local checkpoint resume verification failed."
           }
+      - name: Train successive expeditions and verify restart
+        if: inputs.mode == 'vision-windows' && inputs.scenario == 'local-soak'
+        env:
+          GAME_EXE: ${{ secrets.GAME_EXE }}
+        run: |
+          $exe = $env:GAME_EXE
+          if (-not $exe) { $exe = 'Casualties Unknown/CasualtiesUnknown.exe' }
+          $game = Join-Path private/game $exe
+          $env:CUNEURAL_BASE_PYTHON = (Get-Command python).Source
+          $runner = 'scripts/start_windows.ps1'
+          powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File $runner -GameExe "$game" -Checkpoint runs/resume/latest.zip -Out runs/vision -Hours 0.23 -ChunkSteps 256 -MaxSteps 1280 -SaveEvery 128
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $before = @(Get-Content runs/vision/sessions.jsonl | ForEach-Object { ConvertFrom-Json -InputObject $_ })
+          if (@($before | Where-Object { $_.saved_step -gt $_.from_step }).Count -lt 3) {
+            throw 'Fewer than three expeditions advanced the checkpoint.'
+          }
+          powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File $runner -Out runs/vision -Hours 0.08 -ChunkSteps 128 -MaxSteps 128 -SaveEvery 64
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $after = @(Get-Content runs/vision/sessions.jsonl | ForEach-Object { ConvertFrom-Json -InputObject $_ })
+          if ($after.Count -le $before.Count -or
+              $after[$before.Count].from_step -ne $before[-1].saved_step -or
+              $after[-1].saved_step -le $before[-1].saved_step) {
+            throw 'Checkpoint did not advance after restarting the launcher.'
+          }
+      - name: Record two fresh expeditions
+        if: inputs.mode == 'vision-windows' && inputs.scenario == 'local-soak'
+        env:
+          GAME_EXE: ${{ secrets.GAME_EXE }}
+        run: |
+          $env:SCENARIO = 'exploration-eval'
+          $env:CUNEURAL_CHECKPOINT = 'runs/vision/latest.zip'
+          foreach ($record in @('eval-1', 'eval-2')) {
+            $env:CUNEURAL_RECORD_OUT = Join-Path runs/vision $record
+            & .\.venv\Scripts\python.exe -m scripts.run_windows
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
       - name: Start game on Windows
-        if: inputs.scenario != 'local-smoke'
+        if: inputs.scenario != 'local-smoke' && inputs.scenario != 'local-soak'
         env:
           GAME_EXE: ${{ secrets.GAME_EXE }}
         run: python -m scripts.run_windows
@@ -243,7 +279,7 @@ jobs:
         run: |
           if (Test-Path runs/vision/training.jsonl) {
             $reportPython = 'python'
-            if ($env:SCENARIO -eq 'local-smoke') { $reportPython = '.\.venv\Scripts\python.exe' }
+            if ($env:SCENARIO -in @('local-smoke', 'local-soak')) { $reportPython = '.\.venv\Scripts\python.exe' }
             & $reportPython scripts/report.py runs/vision
           }
       - uses: actions/upload-artifact@v4
@@ -259,4 +295,8 @@ jobs:
             runs/vision/events/*.mp4
             runs/vision/*.zip
             runs/vision/tb/
+            runs/vision/eval-*/*.json
+            runs/vision/eval-*/*.jsonl
+            runs/vision/eval-*/*.mp4
+            runs/vision/eval-*/*.png
           retention-days: 7
