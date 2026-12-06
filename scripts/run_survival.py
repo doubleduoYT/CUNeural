@@ -114,8 +114,12 @@ def load_config(path: Path) -> dict:
 def make_model(algo, env, device, seed, resume):
     from sb3_contrib import MaskablePPO, RecurrentPPO
     from stable_baselines3 import PPO
-    cls = {"ppo": PPO, "maskable": MaskablePPO, "recurrent": RecurrentPPO, "recurrent_masked": RecurrentPPO}[algo]
+    cls = {"ppo": PPO, "maskable": MaskablePPO, "recurrent": RecurrentPPO, "recurrent_masked": RecurrentPPO,
+           "recurrent_dynmask": RecurrentPPO}[algo]
     policy = "CnnLstmPolicy" if algo.startswith("recurrent") else "CnnPolicy"
+    if algo == "recurrent_dynmask":
+        from cuneural.masked_recurrent import MaskedRecurrentPolicy
+        policy = MaskedRecurrentPolicy
     if resume and Path(resume).is_file():
         return cls.load(resume, env=env, device=device)
     return cls(policy, env, n_steps=256, batch_size=64, learning_rate=2.5e-4, ent_coef=0.01,
@@ -126,7 +130,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default="configs/mock-survival.json")
     ap.add_argument("--mode", choices=("train", "play"), default="train")
-    ap.add_argument("--algo", choices=("ppo", "maskable", "recurrent", "recurrent_masked"), default="maskable")
+    ap.add_argument("--algo", choices=("ppo", "maskable", "recurrent", "recurrent_masked", "recurrent_dynmask"), default="maskable")
     ap.add_argument("--model", default="", help="checkpoint to resume (train) or run (play)")
     ap.add_argument("--device", default="auto")
     ap.add_argument("--steps", type=int, default=10000)
@@ -162,6 +166,9 @@ def main():
         if args.algo == "recurrent_masked":   # exact static masking for the recurrent policy
             from cuneural.reduced import ReducedActions
             env = ReducedActions(env)
+        if args.algo == "recurrent_dynmask":  # per-step masks inside the recurrent policy
+            from cuneural.masked_recurrent import MaskInObs
+            env = MaskInObs(env)
         emit(event="start", mode=args.mode, algo=args.algo, device=device, backend=cfg["backend"],
              source="mock" if cfg["backend"] == "tileworld" else "game")
         model = make_model(args.algo, env, device, args.seed, args.model)

@@ -8,7 +8,7 @@ name: train-game
 on:
   # GitHub only allows manual dispatch for workflows on the default branch, which this
   # branch must not touch. A run is requested by committing train-requests/request.json
-  # (one bounded run per change): {"algo": "maskable"|"recurrent_masked", "minutes": 1-300,
+  # (one bounded run per change): {"algo": "maskable"|"recurrent_masked"|"recurrent_dynmask", "minutes": 1-300,
   # "resume_run_id": "" or an earlier train-game run id}.
   push:
     branches: [claude/survival-upgrade]
@@ -41,7 +41,7 @@ jobs:
           import json, os, re, sys
           r = json.load(open("train-requests/request.json"))
           algo, minutes, resume = r.get("algo", "maskable"), int(r.get("minutes", 90)), str(r.get("resume_run_id", ""))
-          if algo not in ("maskable", "recurrent_masked"): sys.exit("bad algo")
+          if algo not in ("maskable", "recurrent_masked", "recurrent_dynmask"): sys.exit("bad algo")
           if not 1 <= minutes <= 300: sys.exit("minutes must be 1-300")
           if resume and not re.fullmatch(r"[0-9]+", resume): sys.exit("resume_run_id must be numeric")
           with open(os.environ["GITHUB_ENV"], "a") as f:

@@ -38,7 +38,7 @@ jobs:
           import json, os, re, sys
           r = json.load(open("train-requests/mock.json"))
           arms = r["arms"]; seeds = [int(s) for s in r["seeds"]]
-          ok = {"random", "ppo", "maskable", "maskable_rnd", "recurrent", "recurrent_masked"}
+          ok = {"random", "ppo", "maskable", "maskable_rnd", "recurrent", "recurrent_masked", "recurrent_dynmask"}
           if not arms or set(arms) - ok: sys.exit("bad arms")
           if not seeds or len(seeds) > 5 or any(not 0 <= s < 100 for s in seeds): sys.exit("1-5 seeds in 0..99")
           if len(arms) * len(seeds) > 30: sys.exit("at most 30 jobs")

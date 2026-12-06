@@ -8,6 +8,8 @@ Arms (same pixel observations, same factorized actions, same reward, same budget
   maskable_rnd      MaskablePPO + RND intrinsic reward (training only)
   recurrent         RecurrentPPO with LSTM (memory, no masks)
   recurrent_masked  RecurrentPPO on the exact static-mask reduction (memory + masks)
+  recurrent_dynmask RecurrentPPO with per-step masks in the policy (memory + dynamic masks;
+                    cuneural/masked_recurrent.py)
 
 Mining curriculum (``--curriculum``): the tile world's sealed-chamber levels 1..7 (7 = mixed, incl. the climb-and-mine level 6).
 Every ``--eval-every`` steps the arm is evaluated on held-out seeds at its current
@@ -34,7 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from cuneural.survival_env import SurvivalEnv  # noqa: E402
 
-ALGOS = ("random", "ppo", "maskable", "maskable_rnd", "recurrent", "recurrent_masked")
+ALGOS = ("random", "ppo", "maskable", "maskable_rnd", "recurrent", "recurrent_masked", "recurrent_dynmask")
 GATE = {"left_start": 0.7, "passed_mined": 1.0}   # curriculum promotion (means over eval seeds)
 MAX_LEVEL = 7
 
@@ -49,6 +51,9 @@ def make_env(config, algo, seed):
         if algo == "recurrent_masked":
             from cuneural.reduced import ReducedActions
             env = ReducedActions(env)
+        if algo == "recurrent_dynmask":
+            from cuneural.masked_recurrent import MaskInObs
+            env = MaskInObs(env)
         env = Monitor(env)
         env.reset(seed=seed)
         return env
@@ -63,6 +68,9 @@ def model_cls(algo):
         from sb3_contrib import MaskablePPO
         return MaskablePPO, "CnnPolicy"
     from sb3_contrib import RecurrentPPO
+    if algo == "recurrent_dynmask":
+        from cuneural.masked_recurrent import MaskedRecurrentPolicy
+        return RecurrentPPO, MaskedRecurrentPolicy
     return RecurrentPPO, "CnnLstmPolicy"
 
 

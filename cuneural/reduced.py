@@ -8,8 +8,8 @@ each head, so this wrapper exposes a smaller MultiDiscrete space and maps its
 indices back to the full ``cu-actions-v2`` space. The policy can then never pick
 a masked sub-action, exactly as with MaskablePPO.
 
-State-dependent masks (e.g. "inventory open") would need a real recurrent +
-masked algorithm; ``ReducedActions`` refuses to run if the env's mask changes.
+State-dependent masks (e.g. "inventory open") need the recurrent + masked policy in
+``cuneural/masked_recurrent.py``; ``ReducedActions`` refuses to run if the env's mask changes.
 """
 
 from __future__ import annotations

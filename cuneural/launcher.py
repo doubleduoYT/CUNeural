@@ -74,7 +74,7 @@ class Launcher(tk.Tk):
         file_row("Config", "config", [("json", "*.json")])
         file_row("Model checkpoint", "model", [("zip", "*.zip")])
         for col, (label, key, values) in enumerate((("Mode", "mode", ("train", "play")),
-                                                    ("Algorithm", "algo", ("maskable", "ppo", "recurrent")),
+                                                    ("Algorithm", "algo", ("maskable", "recurrent_dynmask", "recurrent_masked", "recurrent", "ppo")),
                                                     ("Device", "device", ("auto", "cuda", "cpu")))):
             ttk.Label(f, text=label).grid(row=row, column=col * 2, sticky="e")
             ttk.Combobox(f, textvariable=self.v[key], values=values, width=10, state="readonly").grid(
