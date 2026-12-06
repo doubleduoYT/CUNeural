@@ -8,8 +8,8 @@ guessed. Pixels remain the policy observation.
 
 | Signal | Status | Evidence |
 | --- | --- | --- |
-| `pos_x` | direction verified (1 run) | Windows 47599071220: `d` hold moved it right, `a` moved it left |
-| `pos_y`, `grounded` | pending | jump check with 0.5 s sampling (bridge-windows) |
+| `pos_x` | direction verified (3 runs) | Windows 47599071220, 47599481663, 47599814022: `d` hold +19 (stops at a wall), `a` hold −25 to −33 |
+| `pos_y`, `grounded`, `since_last` | readable, jump **not observed** | 47599814022: `space` tap, `d+space` and a 1.5 s `space` hold gave 0 airborne frames and no rise over 13 accumulated frames each, in the training room right after Start. Either jump is gated there or it needs something else; do not reward jumping yet |
 | `hunger`, `thirst`, `energy` | trend observed | decreasing over about 10 s; rate and units unverified |
 | `consciousness`, `brain_health`, `blood_volume`, `blood_oxygen`, `shock`, `pain_avg`, `bleed_rate`, `internal_bleeding`, `stamina`, `temperature`, `sickness`, `radiation` | present, healthy values only | needs a controlled injury test |
 | per-limb `skin`, `muscle`, `broken`, `dislocated`, `infected`, `infection`, `pain`, `bleed`, `dismembered` | present, healthy values only | needs a controlled injury test |
