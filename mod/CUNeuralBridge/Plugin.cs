@@ -275,6 +275,10 @@ namespace CUNeural.Bridge
         Component _body;
         float _nextBodyLookup, _accStartY, _accMaxY, _accMinY;
         int _accFrames, _accAirFrames;
+        // frames in which Unity's legacy Input reported each key held (diagnostic: does input arrive?)
+        static readonly KeyCode[] WatchedKeys = { KeyCode.Space, KeyCode.W, KeyCode.UpArrow, KeyCode.A, KeyCode.D };
+        readonly int[] _keyFrames = new int[5];
+        bool _legacyInputBroken;
         bool _accInit;
 
         void Accumulate()
@@ -288,6 +292,11 @@ namespace CUNeural.Bridge
                 _body = all.Length == 1 ? (Component)all[0] : null;
             }
             if (_body == null) return;
+            if (!_legacyInputBroken)
+            {
+                try { for (int i = 0; i < WatchedKeys.Length; i++) if (Input.GetKey(WatchedKeys[i])) _keyFrames[i]++; }
+                catch (Exception e) { _legacyInputBroken = true; Logger.LogWarning("legacy Input unavailable: " + e.GetType().Name); }
+            }
             float y = _body.transform.position.y;
             if (!_accInit) { _accStartY = _accMaxY = _accMinY = y; _accInit = true; }
             _accMaxY = Math.Max(_accMaxY, y);
@@ -435,7 +444,11 @@ namespace CUNeural.Bridge
                 sb.Append(",\"since_last\":{\"frames\":").Append(_accFrames)
                   .Append(",\"airborne_frames\":").Append(_accAirFrames)
                   .Append(",\"max_rise\":").Append(_accInit ? Json.Num(_accMaxY - _accStartY) : "null")
-                  .Append(",\"max_drop\":").Append(_accInit ? Json.Num(_accStartY - _accMinY) : "null").Append("}");
+                  .Append(",\"max_drop\":").Append(_accInit ? Json.Num(_accStartY - _accMinY) : "null")
+                  .Append(",\"legacy_input\":").Append(_legacyInputBroken ? "null" : "{\"space\":" + _keyFrames[0] + ",\"w\":" + _keyFrames[1]
+                          + ",\"up\":" + _keyFrames[2] + ",\"a\":" + _keyFrames[3] + ",\"d\":" + _keyFrames[4] + "}")
+                  .Append("}");
+                for (int i = 0; i < _keyFrames.Length; i++) _keyFrames[i] = 0;
                 _accInit = false;
                 _accFrames = _accAirFrames = 0;
             }

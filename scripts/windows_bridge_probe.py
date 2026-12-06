@@ -152,7 +152,9 @@ def main():
                      grounded_false_samples=sum(1 for g in gr if g is False),
                      frames=sum(x.get("frames", 0) for x in acc),
                      airborne_frames=sum(x.get("airborne_frames", 0) for x in acc),
-                     max_rise_per_step=round(max([x.get("max_rise") or 0 for x in acc] or [0]), 3))
+                     max_rise_per_step=round(max([x.get("max_rise") or 0 for x in acc] or [0]), 3),
+                     legacy_input_frames={k: sum((x.get("legacy_input") or {}).get(k, 0) for x in acc)
+                                          for k in ("space", "w", "up", "a", "d")})
                 return samples
 
             hold("idle", [], 3.0)
@@ -160,7 +162,11 @@ def main():
             hold("left", ["a"], 3.0)
             hold("jump", ["space"], 3.0, release_after=0.4)
             hold("jump_right", ["d", "space"], 3.0, release_after=0.6)
+            raw["full_state_before_jump_tests"] = bridge.call("state").get("objects", {}).get("Body")
             hold("jump_hold", ["space"], 3.0, release_after=1.5)  # in case jump needs a held key
+            raw["full_state_after_jump_hold"] = bridge.call("state").get("objects", {}).get("Body")
+            hold("jump_w", ["w"], 3.0, release_after=0.6)
+            hold("jump_up", ["up"], 3.0, release_after=0.6)
             rep["ok"] = True
     except (BridgeError, Exception) as e:  # noqa: BLE001 - report and fail the job
         rep["error"] = f"{type(e).__name__}: {str(e)[:300]}"

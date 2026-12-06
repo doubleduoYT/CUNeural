@@ -74,7 +74,7 @@ jobs:
           Write-Host "compiler: $($csc.FullName)"
           & $csc.FullName /nologo /noconfig /nostdlib /target:library /langversion:7.3 `
             "/r:$m\mscorlib.dll" "/r:$m\System.dll" "/r:$m\System.Core.dll" "/r:$m\netstandard.dll" `
-            "/r:$m\UnityEngine.dll" "/r:$m\UnityEngine.CoreModule.dll" "/r:$core\BepInEx.dll" "/r:$core\0Harmony.dll" `
+            "/r:$m\UnityEngine.dll" "/r:$m\UnityEngine.CoreModule.dll" "/r:$m\UnityEngine.InputLegacyModule.dll" "/r:$core\BepInEx.dll" "/r:$core\0Harmony.dll" `
             "/out:$env:CU_GAME_DIR\BepInEx\plugins\CUNeuralBridge.dll" mod\CUNeuralBridge\Plugin.cs
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Get-Item "$env:CU_GAME_DIR\BepInEx\plugins\CUNeuralBridge.dll" | Format-List Name, Length
