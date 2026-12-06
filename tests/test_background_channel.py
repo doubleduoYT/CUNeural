@@ -49,3 +49,58 @@ def test_mining_evidence_requires_matching_counters():
     assert mining_evidence(before, after, d, {"mouse_reads": 0}) == 0
     assert mining_evidence(before, {**after, "since_last": {"blocks_removed": 2}}, d, result) == 0
     assert mining_evidence(before, after, SimpleNamespace(mouse="none"), result) == 0
+
+
+def test_capture_retries_same_sequence_on_windows_sharing_violation(tmp_path, monkeypatch):
+    import cv2
+    import numpy as np
+    from pathlib import Path
+    ch = Channel(tmp_path)
+    reply = tmp_path / "reply_1.json"
+    image = tmp_path / "frame_1.png"
+    reply.write_text('{"ok":true,"seq":1,"frame":7}')
+    assert cv2.imwrite(str(image), np.zeros((84,84,3),dtype=np.uint8))
+    read_text, read_bytes, unlink = Path.read_text, Path.read_bytes, Path.unlink
+    seen = {"reply":0,"image":0}
+    def locked_reply(self,*a,**kw):
+        if self == reply:
+            seen["reply"] += 1
+            if seen["reply"] == 1:
+                raise PermissionError("simulated sharing violation")
+            if seen["reply"] == 2:
+                return '{"ok":'
+        return read_text(self,*a,**kw)
+    def locked_image(self,*a,**kw):
+        if self == image:
+            seen["image"] += 1
+            if seen["image"] == 1:
+                raise PermissionError("simulated sharing violation")
+        return read_bytes(self,*a,**kw)
+    def locked_cleanup(self,*a,**kw):
+        if self == reply:
+            raise PermissionError("simulated cleanup lock")
+        return unlink(self,*a,**kw)
+    monkeypatch.setattr(Path,"read_text",locked_reply)
+    monkeypatch.setattr(Path,"read_bytes",locked_image)
+    monkeypatch.setattr(Path,"unlink",locked_cleanup)
+    frame, result = ch.call("capture", timeout=2)
+    assert frame.shape == (768,1024,3)
+    assert result["frame"] == 7
+    assert ch.seq == 1
+    assert (tmp_path/"command.txt").read_text() == "1 capture"
+    assert seen["reply"] >= 4 and seen["image"] == 2
+
+
+def test_capture_permanent_lock_times_out_without_replay(tmp_path, monkeypatch):
+    from pathlib import Path
+    ch = Channel(tmp_path)
+    read_text = Path.read_text
+    def locked(self,*a,**kw):
+        if self.name == "reply_1.json":
+            raise PermissionError("simulated permanent lock")
+        return read_text(self,*a,**kw)
+    monkeypatch.setattr(Path,"read_text",locked)
+    with pytest.raises(RuntimeError,match="PermissionError: reply"):
+        ch.call("capture",timeout=.12)
+    assert ch.seq == 1
+    assert (tmp_path/"command.txt").read_text() == "1 capture"
