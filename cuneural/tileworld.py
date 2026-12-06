@@ -1,0 +1,194 @@
+"""Seeded 2-D tile world: a labelled MOCK for the survival agent.
+
+It exists to test the pipeline and to compare architectures cheaply. Results
+from it are mock results and must never be reported as real-game results.
+
+The layout is generated from the seed every episode (no fixed routes): a cave
+floor of varying height with obstacles of three kinds:
+
+  * dirt walls/plugs  - can be mined (aim at the block and hold the left button)
+  * rock steps        - cannot be mined; climb with a jump (if jumping is enabled)
+  * rock walls with a gap above - must go up and then down again
+
+The backend reports a bridge-like state (``pos_x``/``pos_y`` in world units,
+``player_screen``, ``since_last``, ``terrain``) with the same schema the real
+bridge uses, so the reward and env code paths are shared.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Optional
+
+import numpy as np
+
+AIR, DIRT, ROCK = 0, 1, 2
+COLORS = {AIR: (30, 22, 18), DIRT: (40, 90, 140), ROCK: (110, 110, 110)}  # BGR
+PLAYER = (60, 220, 250)
+
+
+@dataclass
+class TileWorldConfig:
+    width: int = 64
+    height: int = 24
+    view: int = 21                 # cells visible on each axis (player centred)
+    px_per_cell: int = 4           # frame is view * px_per_cell square
+    dirt_hp: int = 2               # ticks of left_hold needed to mine one dirt block
+    reach: int = 2                 # max Chebyshev distance (cells) of a minable block
+    jump_height: int = 2
+    obstacles: int = 6
+    fall_hurt: int = 5             # falling this many cells or more counts as a hard fall
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "TileWorldConfig":
+        return cls(**{k: v for k, v in d.items() if k in cls.__dataclass_fields__})
+
+
+class TileWorld:
+    """Backend: ``reset(rng) -> (frame, state)``; ``step(decoded) -> (frame, state)``."""
+
+    verified = frozenset({"pos_x", "pos_y", "terrain_removed", "max_drop"})  # true by construction in the mock
+
+    def __init__(self, cfg: Optional[TileWorldConfig] = None):
+        self.cfg = cfg or TileWorldConfig()
+        self.cursor = None
+
+    # -- generation ------------------------------------------------------------------
+    def reset(self, rng: np.random.Generator):
+        c = self.cfg
+        g = np.zeros((c.height, c.width), dtype=np.int8)  # row 0 is the top
+        g[0, :] = ROCK
+        g[:, 0] = g[:, -1] = ROCK
+        floor = np.empty(c.width, dtype=int)
+        h = c.height - 6
+        for x in range(c.width):
+            if x % 4 == 0:
+                h = int(np.clip(h + rng.integers(-1, 2), c.height - 9, c.height - 4))
+            floor[x] = h
+            g[h:, x] = DIRT
+            g[min(c.height - 1, h + 2):, x] = ROCK
+        g[c.height - 1, :] = ROCK
+        start = int(rng.integers(3, 7))
+        candidates = np.arange(start + 5, c.width - 4)
+        n = min(c.obstacles, len(candidates))
+        slots = rng.choice(candidates, size=n, replace=False) if n > 0 else np.array([], dtype=int)
+        kinds = rng.integers(0, 3, size=len(slots))
+        for x, kind in zip(sorted(slots), kinds):
+            top = floor[x]
+            if kind == 0:      # dirt wall, 5 high: mine through (too high to jump)
+                g[top - 5:top, x] = DIRT
+            elif kind == 1:    # rock step, 2 high: jump over (cannot be mined)
+                g[top - 2:top, x] = ROCK
+            else:              # rock wall up to the ceiling region with a dirt plug: mine, or nothing
+                g[2:top, x] = ROCK
+                plug = top - 1 - int(rng.integers(0, 2))
+                g[plug, x] = DIRT
+                g[plug - 1, x] = DIRT
+        self.grid = g
+        self.px, self.py = start, floor[start] - 1
+        self.grid[self.py, self.px] = AIR
+        self.damage: dict = {}
+        self.removed_total = 0
+        self.cursor = None
+        self._acc_reset()
+        self.frames = 0
+        return self.frame(), self.state(removed_delta=0)
+
+    # -- physics ------------------------------------------------------------------------
+    def free(self, x: int, y: int) -> bool:
+        return 0 <= x < self.cfg.width and 0 <= y < self.cfg.height and self.grid[y, x] == AIR
+
+    def grounded(self) -> bool:
+        return not self.free(self.px, self.py + 1)
+
+    def _acc_reset(self):
+        self.acc = {"frames": 0, "airborne_frames": 0, "start_y": self.py, "min_row": self.py, "max_row": self.py,
+                    "damage_calls": 0, "set_calls": 0}
+
+    def _tick(self, move: str, jump: bool):
+        c = self.cfg
+        if jump and self.grounded():
+            for _ in range(c.jump_height):
+                if self.free(self.px, self.py - 1):
+                    self.py -= 1
+        dx = {"left": -1, "right": 1}.get(move, 0)
+        if dx:
+            if self.free(self.px + dx, self.py):
+                self.px += dx
+        if not self.grounded():
+            self.py += 1
+        self.frames += 1
+        a = self.acc
+        a["frames"] += 1
+        a["airborne_frames"] += int(not self.grounded())
+        a["min_row"] = min(a["min_row"], self.py)
+        a["max_row"] = max(a["max_row"], self.py)
+
+    def _mine(self, aim_cells):
+        ox, oy = aim_cells
+        tx, ty = self.px + ox, self.py + oy
+        if max(abs(ox), abs(oy)) > self.cfg.reach or not (0 <= tx < self.cfg.width and 0 <= ty < self.cfg.height):
+            return 0
+        self.acc["damage_calls"] += 1
+        if self.grid[ty, tx] != DIRT:
+            return 0
+        hp = self.damage.get((tx, ty), 0) + 1
+        if hp < self.cfg.dirt_hp:
+            self.damage[(tx, ty)] = hp
+            return 0
+        self.damage.pop((tx, ty), None)
+        self.grid[ty, tx] = AIR
+        self.acc["set_calls"] += 1
+        self.removed_total += 1
+        return 1
+
+    def step(self, d) -> tuple[np.ndarray, dict]:
+        """``d`` is an ``actions.Decoded``. Aim offsets are normalized frame units."""
+        self._acc_reset()
+        removed = 0
+        aim_cells = None
+        if d.aim is not None:
+            aim_cells = (int(round(d.aim[0] * self.cfg.view)), int(round(d.aim[1] * self.cfg.view)))
+            self.cursor = aim_cells
+        for t in range(d.hold_ticks):
+            self._tick(d.move, d.jump and t == 0)
+            if d.mouse == "left_hold" or (d.mouse == "left_click" and t == 0):
+                if aim_cells is not None:
+                    removed += self._mine(aim_cells)
+        return self.frame(), self.state(removed_delta=removed)
+
+    # -- observation ------------------------------------------------------------------
+    def state(self, removed_delta: int) -> dict:
+        a = self.acc
+        near = self.grid[max(0, self.py - 3):self.py + 4, max(0, self.px - 3):self.px + 4]
+        return {
+            "player_found": True, "context": {"forced_alive": False}, "source": "mock",
+            "pos_x": float(self.px), "pos_y": float(-self.py),  # world y points up, like the game
+            "grounded": self.grounded(), "player_screen": [0.5, 0.5],
+            "terrain_removed_delta": removed_delta,
+            "terrain": {"solid_near": int(np.count_nonzero(near)), "removed_total": self.removed_total},
+            "since_last": {"frames": a["frames"], "airborne_frames": a["airborne_frames"],
+                           "max_rise": float(a["start_y"] - a["min_row"]), "max_drop": float(a["max_row"] - a["start_y"]),
+                           "block_damage_calls": a["damage_calls"], "block_set_calls": a["set_calls"]},
+        }
+
+    def frame(self) -> np.ndarray:
+        c = self.cfg
+        half = c.view // 2
+        out = np.empty((c.view, c.view, 3), dtype=np.uint8)
+        for j in range(c.view):
+            for i in range(c.view):
+                x, y = self.px - half + i, self.py - half + j
+                v = self.grid[y, x] if 0 <= x < c.width and 0 <= y < c.height else ROCK
+                out[j, i] = COLORS[int(v)]
+                if v == DIRT and (x, y) in self.damage:
+                    out[j, i] = (20, 60, 100)
+        out[half, half] = PLAYER
+        if self.cursor is not None:
+            cx, cy = half + self.cursor[0], half + self.cursor[1]
+            if 0 <= cx < c.view and 0 <= cy < c.view and (cx, cy) != (half, half):
+                out[cy, cx] = np.minimum(out[cy, cx].astype(int) + 90, 255)
+        return np.repeat(np.repeat(out, c.px_per_cell, axis=0), c.px_per_cell, axis=1)
+
+    def close(self):
+        pass

@@ -1,0 +1,23 @@
+{
+  "_comment": "Labelled MOCK (seeded tile world). Results from this config are mock results, never real-game results.",
+  "backend": "tileworld",
+  "frame_size": 84,
+  "stack": 4,
+  "episode_steps": 256,
+  "tileworld": {"width": 64, "height": 24, "view": 21, "px_per_cell": 4, "dirt_hp": 2, "reach": 2, "jump_height": 2, "obstacles": 6},
+  "actions": {
+    "hold_ticks": [1, 2, 4],
+    "aim_grid": 5,
+    "aim_span": 0.0952381,
+    "keys": [],
+    "verified_moves": ["none", "left", "right"],
+    "verified_jump": true,
+    "verified_mouse": ["none", "left_hold"],
+    "aim_enabled": true
+  },
+  "reward": {
+    "cell_w": 2.0, "cell_h": 2.0, "max_cells": 400, "stall_after": 24, "wall_push_after": 3,
+    "min_move": 0.5, "max_step_dist": 10.0, "mining_cap": 20, "fall_drop": 99,
+    "weights": {"novelty": 0.2, "escape": 0.5, "stall": -0.01, "wall_push": -0.02, "mining": 0.05, "step": -0.001, "clip": 1.0}
+  }
+}
