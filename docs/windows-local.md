@@ -27,7 +27,7 @@ GitHub에서 소스만 내려받은 경우 기존 학습 아티팩트의 `latest
 
 ## 1,920스텝 모델로 별도 학습
 
-장시간 검증 패키지에는 Windows 실제 탐사 여섯 구간을 거쳐 저장된 `starter/1920/latest.zip`과 `latest.json`도 들어 있습니다. 기본 실행은 두 번의 탐사 평가에서 좌우 입력이 더 고르게 나온 512스텝 모델을 사용합니다. 1,920스텝 모델을 선택하려면 별도 출력 폴더로 실행하세요. `-ChooseGame`으로 게임을 선택합니다.
+기존 LongRun 패키지에는 Windows 실제 탐사 여섯 구간을 거쳐 저장된 `starter/1920/latest.zip`과 `latest.json`도 들어 있습니다. 기본 실행은 두 번의 탐사 평가에서 좌우 입력이 더 고르게 나온 512스텝 모델을 사용합니다. 1,920스텝 모델을 선택하려면 별도 출력 폴더로 실행하세요. `-ChooseGame`으로 게임을 선택합니다.
 
 ```powershell
 powershell -NoProfile -STA -ExecutionPolicy Bypass -File .\scripts\start_windows.ps1 -ChooseGame -Checkpoint .\starter\1920\latest.zip -Out runs/local-exploration-1920
@@ -44,3 +44,10 @@ powershell -NoProfile -STA -ExecutionPolicy Bypass -File .\scripts\start_windows
 ```
 
 같은 출력 폴더에서 재개하면 체크포인트에 저장된 PPO 설정을 사용합니다. `-PpoOverrides`를 다시 전달하면 해당 설정으로 덮어씁니다.
+
+
+PPO 비교용 패키지에는 낮은 학습률로 1,920스텝까지 학습한 모델이 `starter/1920-conservative/latest.zip`에 있습니다. 아래 명령은 이 모델에서 재개합니다.
+
+```powershell
+powershell -NoProfile -STA -ExecutionPolicy Bypass -File .\scripts\start_windows.ps1 -ChooseGame -Checkpoint .\starter\1920-conservative\latest.zip -Out runs/local-exploration-conservative-1920
+```
