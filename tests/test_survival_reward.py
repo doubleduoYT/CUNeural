@@ -140,3 +140,12 @@ def test_distance_and_height_stats_are_reported_not_rewarded():
     for x, y in ((3, 2), (6, 5), (2, -4)):
         r.step({"player_found": True, "pos_x": float(x), "pos_y": float(y)}, "right")
     assert r.stats["max_dist"] == 6 and r.stats["max_up"] == 5 and r.stats["max_down"] == 4
+
+
+def test_teleport_reanchor_does_not_inflate_distance_stats():
+    from cuneural.survival_reward import RewardConfig, SurvivalReward
+    r = SurvivalReward(RewardConfig(verified=frozenset({"pos_x", "pos_y"}), teleport="reanchor", max_step_dist=60))
+    r.reset({"player_found": True, "pos_x": 0.0, "pos_y": 0.0})
+    for x, y in ((2, 0), (102, -150), (105, -150)):
+        r.step({"player_found": True, "pos_x": float(x), "pos_y": float(y)}, "right")
+    assert r.stats["max_dist"] == 5 and r.stats["max_down"] == 0

@@ -153,6 +153,9 @@ class SurvivalReward:
             if math.hypot(dx, dy) > self.c.max_step_dist:
                 self.stats["teleports"] = self.stats.get("teleports", 0) + 1
                 if self.c.teleport == "reanchor":
+                    if self.origin is not None:   # distance stats follow real motion, not the jump
+                        oy = self.origin[1] + dy if self.origin[1] is not None else None
+                        self.origin = (self.origin[0] + dx, oy)
                     self.stats["invalid"] += 1
                     info.update(valid=False, reason="teleport: re-anchored")
                     self.prev = state
