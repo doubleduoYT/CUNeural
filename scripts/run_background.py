@@ -732,6 +732,91 @@ def main():
             return image, after
         backend.reset = reset_backend
         backend.step = step_backend
+        if args.record_demo:
+            dest=Path.home()/"CUNeural"/"demonstrations"/time.strftime("%Y%m%d_%H%M%S")
+            writer=DemoWriter(dest,profile,env.action_cfg,env.observation_space)
+            total=skipped=0
+            recording=False
+            before=None
+            obs=None
+            before_good=False
+            start=time.monotonic()
+            emit(event="demo_recording",path=str(dest),seconds=args.seconds)
+            try:
+                while not stopped() and time.monotonic()-start<args.seconds and total<args.steps:
+                    if proc.poll() is not None:raise GameExited("Game process closed during manual recording")
+                    head=bridge.call("ping")
+                    if head.get("focused") is not True:
+                        if recording:
+                            bridge.call("demo_stop")
+                            recording=False;before=None;before_good=False
+                            env.frames.clear()
+                            emit(event="demo_paused",reason="game not focused")
+                        time.sleep(.25)
+                        continue
+                    if not recording:
+                        bridge.call("demo_start")
+                        recording=True
+                        emit(event="demo_active",message="Play normally; no virtual controls are sent")
+                    time.sleep(.12)
+                    image,cap=ch.call("capture")
+                    after,head=state()
+                    if "demo_input" not in after:
+                        raise RuntimeError("Manual telemetry missing; install the updated bridge")
+                    good=(cap.get("focused") is True and head.get("focused") is True and
+                          cap.get("body_id")==after.get("body_id") and
+                          isinstance(head.get("frame"),int) and
+                          0<=head["frame"]-cap["frame"]<=120 and cap["frame"]>last_frame)
+                    last_frame=cap["frame"]
+                    if before is not None and before.get("depth_identity")!=after.get("depth_identity"):
+                        raise ExpeditionUnavailable("Player or scene changed during recording; start a new recording")
+                    if before is not None and math.hypot(after["pos_x"]-before["pos_x"],after["pos_y"]-before["pos_y"])>120:
+                        raise ExpeditionUnavailable("Large position discontinuity during recording")
+                    label=None
+                    if before is not None and before_good and good and obs is not None:
+                        elapsed=after["bridge_realtime"]-before["bridge_realtime"]
+                        label=label_interval(before,after,env.action_cfg,cfg["tick_seconds"],elapsed)
+                        if label is not None:
+                            action,supervise=label
+                            writer.add(obs,action,supervise)
+                            total+=1
+                            d=decode(action,env.action_cfg)
+                            telemetry=after["demo_input"]
+                            evidence={"mouse_reads":sum(telemetry["held"][k]+telemetry["down"][k] for k in ("mouse0","mouse1")),
+                                      "cursor_reads":int(telemetry.get("pointer_world") is not None)}
+                            removed=mining_evidence(before,after,d,evidence)
+                            after["terrain_removed_delta"]=removed
+                            terrain_memory.update(before,after,d,evidence)
+                            stamina.feedback(before,after,d,removed,terrain_memory.trap is not None)
+                            water.feedback(before,after,d,elapsed)
+                            navigator.feedback(before,after,d,removed)
+                            if total%20==0:emit(event="demo_progress",samples=total,discarded=skipped)
+                        else:
+                            skipped+=1
+                            stamina.observe(after)
+                            water.feedback(before,after,None,elapsed)
+                    if label is None:
+                        stamina.observe(after)
+                        water.observe(after)
+                    if origin is None:origin=(after["pos_x"],after["pos_y"])
+                    latest.clear();latest.update(after)
+                    navigator.observe(after)
+                    navigator.plan(after,env.action_cfg,terrain_memory,water,stamina)
+                    if not good:
+                        env.frames.clear()
+                        obs=None
+                    else:
+                        if not env.frames:
+                            for _ in range(env.frames.maxlen):obs=env._observe(image)
+                        else:
+                            obs=env._observe(image)
+                    before=after;before_good=good
+            finally:
+                try:bridge.call("demo_stop")
+                except Exception:pass
+                writer.flush()
+                emit(event="demo_saved",path=str(dest),samples=writer.total,discarded=skipped,chunks=writer.chunks)
+            return
         # Keep the bridge and screenshot data source independent of foreground desktop.
         emit(event="phase", phase="model_initializing")
         device = "cuda" if torch.cuda.is_available() else "cpu"
