@@ -176,7 +176,11 @@ def main():
     parser.add_argument("--seconds", type=int, default=900)
     parser.add_argument("--model", default="")
     parser.add_argument("--rollout-steps", type=int, default=32, choices=(32,64,128,256))
+    parser.add_argument("--navigation-first", type=int, default=0, help="Depth mode: limit UI actions during the first N cumulative steps; 0 keeps all actions available.")
+    parser.add_argument("--keep-checkpoints", type=int, default=3, choices=(2,3,5,10))
     args = parser.parse_args()
+    if not 0 <= args.navigation_first <= 20000 or (args.navigation_first and not args.depth_survival):
+        parser.error("--navigation-first requires depth-survival and a value from 0 to 20000")
     if args.depth_survival:
         args.all_actions = True
         if args.model and not Path(args.model).with_suffix(".profile.json").is_file():
@@ -397,6 +401,22 @@ def main():
         latest = {}
         shaping = {"depth": 0., "escape": 0.}
         class DepthEnv(SurvivalEnv):
+            def action_masks(self):
+                mask = super().action_masks()
+                if args.navigation_first and model is not None and model.num_timesteps < args.navigation_first:
+                    # Keep the exact action shape, but spend the initial phase
+                    # on movement/jump and local aiming/mining rather than UI.
+                    sizes = self.action_space.nvec
+                    offsets = np.concatenate(([0],np.cumsum(sizes)))
+                    cells = self.action_cfg.aim_grid ** 2
+                    mask[offsets[3]+1+cells:offsets[4]] = False
+                    for index, action in enumerate(self.action_cfg.mouse_actions):
+                        if action not in ("none","left_hold","left_click"):
+                            mask[offsets[4]+index] = False
+                    for index, key in enumerate(self.action_cfg.keys,1):
+                        if key not in ("w","s"):
+                            mask[offsets[5]+index] = False
+                return mask
             def __init__(self, *a, **kw):
                 super().__init__(*a, **kw)
                 n, h, w = self.observation_space.shape
@@ -503,6 +523,17 @@ def main():
                     os.replace(meta_tmp,name.with_suffix(".profile.json"))
                     emit(event="checkpoint",path=str(name.with_suffix(".zip")),
                         steps=self.num_timesteps,updates=self._n_updates)
+                    # Prune only files produced by this session, after the new
+                    # checkpoint and sidecar are committed. Keep at least two.
+                    saved = sorted(run.glob("maskable_depth_*.profile.json"),
+                        key=lambda p:int(p.name.split("_")[-1].split(".")[0]))
+                    for old in saved[:-args.keep_checkpoints]:
+                        old_model = old.with_name(old.name.replace(".profile.json",".zip"))
+                        try:
+                            old.unlink()
+                            old_model.unlink(missing_ok=True)
+                        except OSError as exc:
+                            emit(event="warning",message="checkpoint pruning failed: "+str(exc))
             if args.model:
                 model = CheckpointPPO.load(args.model, env=env, device=device)
             else:
@@ -512,7 +543,7 @@ def main():
         else:
             model = make_model("maskable", env, device, 0, args.model)
         initial_updates = model._n_updates
-        emit(event="rollout_config",n_steps=model.n_steps,batch_size=model.batch_size)
+        emit(event="rollout_config",n_steps=model.n_steps,batch_size=model.batch_size,navigation_first=args.navigation_first)
         emit(event="phase", phase="learning", mode="background", all_actions=args.all_actions)
         start = time.monotonic()
         class Cb(BaseCallback):
