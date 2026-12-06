@@ -256,28 +256,43 @@ def main():
         emit(event="idle_baseline", dx=round(after_idle["pos_x"]-before_idle["pos_x"], 4),
              dy=round(after_idle["pos_y"]-before_idle["pos_y"], 4), frame=idle["frame"])
         previous_frame = idle["frame"]
-        for move in ("left", "right"):
+        # Start with the direction that previously worked on the owner's PC,
+        # then reverse on the newly accessible ground. Retry boundedly; do not
+        # mistake a blocked direction or missed render interval for a policy bug.
+        for attempt, move in enumerate(("right", "left", "left", "right", "right", "left"), 1):
+            if verified_moves == {"left", "right"}:
+                break
             before, head = state()
             if head.get("focused") is not False:
                 raise RuntimeError("Keep C:U in the background during the probe.")
-            emit(event="phase", phase="virtual_input_probe", move=move)
+            emit(event="phase", phase="virtual_input_probe", move=move, attempt=attempt)
+            start_frame = head.get("frame")
             _, result = ch.action(move, 0, .5, .5, 2.5)
             after, head = state()
             dx = after["pos_x"] - before["pos_x"]
             advanced = result["frame"] > previous_frame
             previous_frame = result["frame"]
             expected = dx < -.05 if move == "left" else dx > .05
-            verified = advanced and result.get("focused") is False and head.get("focused") is False and (result.get("key_reads", 0) + result.get("axis_reads", 0)) > 0 and expected
+            reads = (result.get("key_reads") or 0) + (result.get("axis_reads") or 0)
+            verified = advanced and result.get("focused") is False and head.get("focused") is False and reads > 0 and expected
             if verified:
                 verified_moves.add(move)
-            emit(event="background_probe", move=move, dx=round(dx, 4),
+            emit(event="background_probe", move=move, attempt=attempt, dx=round(dx, 4),
                  dy=round(after["pos_y"]-before["pos_y"], 4),
                  key_reads=result.get("key_reads"), axis_reads=result.get("axis_reads"),
                  focus_reads=result.get("focus_reads"), grounded=after.get("grounded"),
                  consciousness=after.get("consciousness"),
-                 frame_advanced=advanced, focused=result.get("focused"), verified=verified)
+                 frames_elapsed=result["frame"]-start_frame if isinstance(start_frame, int) else None,
+                 active_frames=result.get("active_frames"), action_started=result.get("action_started"),
+                 frame_advanced=advanced, focused=result.get("focused"), verified=verified,
+                 verified_directions=sorted(verified_moves))
+            if verified_moves != {"left", "right"}:
+                # A neutral interval avoids counting momentum from the previous
+                # direction as successful movement in the next one.
+                _, neutral = ch.action("none", 0, .5, .5, .75)
+                previous_frame = neutral["frame"]
         if verified_moves != {"left", "right"}:
-            raise RuntimeError("Both directions must be verified. Check open ground and the key/axis/focus counts; no training started.")
+            raise RuntimeError("Bounded probe finished; verified directions: " + str(sorted(verified_moves)) + ". No training started.")
         emit(event="probe_pass", scope="background movement and in-game screenshot only")
         if not args.train:
             return
@@ -303,6 +318,8 @@ def main():
             after, _ = state()
             if result["frame"] <= last_frame:
                 raise RuntimeError("Game frame stalled")
+            if d.move != "none" and (result.get("key_reads", 0) + result.get("axis_reads", 0)) <= 0:
+                raise RuntimeError("Virtual movement not read by game; refusing invalid training transition")
             last_frame = result["frame"]
             last = after
             return image, after
