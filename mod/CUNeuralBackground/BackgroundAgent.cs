@@ -361,9 +361,30 @@ namespace CUNeural.Background
             if (afterRelease) yield return null;
             yield return new WaitForEndOfFrame();
             Texture2D tex = null;
+            RenderTexture full = null, small = null;
+            var previousActive = RenderTexture.active;
+            bool manual = Environment.GetEnvironmentVariable("CUNEURAL_DEMO") == "1";
+            double captureStart = Now;
             try
             {
-                tex = ScreenCapture.CaptureScreenshotAsTexture();
+                if (manual)
+                {
+                    // Preserve aspect ratio and shrink on GPU before readback.
+                    int w = Screen.width, h = Screen.height;
+                    float scale = Math.Min(1f, 640f / Math.Max(w, h));
+                    int sw = Math.Max(84, Mathf.RoundToInt(w * scale));
+                    int sh = Math.Max(84, Mathf.RoundToInt(h * scale));
+                    full = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGB32);
+                    small = RenderTexture.GetTemporary(sw, sh, 0, RenderTextureFormat.ARGB32);
+                    ScreenCapture.CaptureScreenshotIntoRenderTexture(full);
+                    Graphics.Blit(full, small);
+                    RenderTexture.active = small;
+                    tex = new Texture2D(sw, sh, TextureFormat.RGB24, false);
+                    tex.ReadPixels(new Rect(0, 0, sw, sh), 0, 0, false);
+                    tex.Apply(false, false);
+                    RenderTexture.active = previousActive;
+                }
+                else tex = ScreenCapture.CaptureScreenshotAsTexture();
                 if (tex == null || tex.width < 84 || tex.height < 84) throw new InvalidOperationException("capture unavailable");
                 var bodies = bodyType == null ? new UnityEngine.Object[0] : UnityEngine.Object.FindObjectsOfType(bodyType);
                 int bodyId = bodies.Length == 1 ? bodies[0].GetInstanceID() : 0;
@@ -371,13 +392,22 @@ namespace CUNeural.Background
                 File.WriteAllBytes(Path.Combine(directory, name), ImageConversion.EncodeToPNG(tex));
                 Write("reply_" + seq + ".json", "{\"ok\":true,\"seq\":" + seq +
                     ",\"frame\":" + Time.frameCount + ",\"body_id\":" + bodyId + ",\"focused\":" + (Application.isFocused ? "true" : "false") +
-                    ",\"key_reads\":" + keyReads + ",\"mouse_reads\":" + mouseReads + ",\"cursor_reads\":" + cursorReads + ",\"axis_reads\":" + axisReads + ",\"focus_reads\":" + focusReads + ",\"jump_reads\":" + jumpReads + ",\"ui_reads\":" + uiReads + ",\"active_frames\":" + activeFrames + ",\"action_started\":" + startFrame + "}");
+                    ",\"key_reads\":" + keyReads + ",\"mouse_reads\":" + mouseReads + ",\"cursor_reads\":" + cursorReads + ",\"axis_reads\":" + axisReads + ",\"focus_reads\":" + focusReads + ",\"jump_reads\":" + jumpReads + ",\"ui_reads\":" + uiReads + ",\"active_frames\":" + activeFrames + ",\"action_started\":" + startFrame +
+                    ",\"capture_ms\":" + ((Now-captureStart)*1000.0).ToString("F1", CultureInfo.InvariantCulture) +
+                    ",\"capture_mode\":\"" + (manual ? "manual_gpu_downsample" : "full") + "\"}");
             }
             catch (Exception)
             {
                 Write("reply_" + seq + ".json", "{\"ok\":false,\"seq\":" + seq + "}");
             }
-            finally { if (tex != null) Destroy(tex); busy = false; }
+            finally
+            {
+                RenderTexture.active = previousActive;
+                if (small != null) RenderTexture.ReleaseTemporary(small);
+                if (full != null) RenderTexture.ReleaseTemporary(full);
+                if (tex != null) Destroy(tex);
+                busy = false;
+            }
         }
 
         void OnDestroy()
