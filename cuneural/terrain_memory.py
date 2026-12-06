@@ -83,7 +83,8 @@ class TerrainMemory:
         escaped=False
         if self.trap:
             tx,ty=self.trap
-            if math.hypot(x-tx,y-ty)>=8 and after.get("grounded") is True and (after.get("since_last") or {}).get("max_drop",999)<=12:
+            drop=(after.get("since_last") or {}).get("max_drop")
+            if math.hypot(x-tx,y-ty)>=8 and after.get("grounded") is True and type(drop) in (int,float) and math.isfinite(drop) and 0<=drop<=12:
                 cell=(math.floor(tx/8),math.floor(ty/8))
                 if cell not in self.paid_escapes and len(self.paid_escapes)<50:
                     self.paid_escapes.add(cell)
