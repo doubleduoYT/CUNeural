@@ -133,6 +133,34 @@ jobs:
           python scripts/launcher_selftest.py --config configs/cu-1.0.1-windows-survival.json --algo "$ALGO" \
             --model "$f" --game "$CU_GAME_EXE" --run-dir runs/launcher_selftest
           taskkill //F //IM CasualtiesUnknown.exe > /dev/null 2>&1 || true
+      - name: Build the PC package (no game files) with the trained model and a model card
+        if: always()
+        shell: bash
+        run: |
+          f=runs/train/checkpoints/${ALGO}_final.zip
+          [ -f "$f" ] || f=$(ls -t runs/train/checkpoints/*.zip 2>/dev/null | head -1)
+          [ -n "$f" ] || { echo "no checkpoint"; exit 0; }
+          python - "$f" <<'PY'
+          import json, os, sys
+          tr = json.load(open("runs/train/summary.json")) if os.path.exists("runs/train/summary.json") else {}
+          ev = json.load(open("runs/eval/summary.json")) if os.path.exists("runs/eval/summary.json") else {}
+          card = {"model": os.path.basename(sys.argv[1]), "algo": os.environ["ALGO"],
+                  "config": "configs/cu-1.0.1-windows-survival.json", "data_source": "actual game (research copy + bridge)",
+                  "training_run": os.environ["GITHUB_RUN_ID"], "train_steps": tr.get("last_step"),
+                  "train_last_stats": tr.get("last_stats"), "eval_steps": ev.get("last_step"), "eval_last_stats": ev.get("last_stats"),
+                  "status": "early policy; skills are NOT verified as learned (see docs/survival/README.md)"}
+          os.makedirs("dist", exist_ok=True)
+          json.dump(card, open("dist/MODEL_CARD.json", "w"), indent=2)
+          PY
+          python scripts/package_windows.py --out dist/CUNeural-windows.zip --model "$f" --model-card dist/MODEL_CARD.json
+      - name: Upload the PC package
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: CUNeural-windows-package-${{ github.run_id }}
+          path: dist/CUNeural-windows.zip
+          retention-days: 30
+          if-no-files-found: warn
       - name: Encrypt private footage
         if: always()
         shell: bash
