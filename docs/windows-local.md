@@ -24,3 +24,13 @@ Windows 계정에 C:U 데이터가 이미 있다면 별도 Windows 계정에서 
 GitHub에서 소스만 내려받은 경우 기존 학습 아티팩트의 `latest.zip`와 `latest.json`을 같은 폴더에 추출하고, 해당 ZIP을 `--checkpoint`에 전달합니다. [Stage 1 실제 게임 체크포인트](https://github.com/doubleduoYT/CUNeural/actions/runs/47601499644/artifacts/15967512818)
 
 게임 위치를 바꾸려면 `powershell -NoProfile -STA -ExecutionPolicy Bypass -File .\scripts\start_windows.ps1 -ChooseGame`을 실행하세요.
+
+## 1,920스텝 모델로 별도 학습
+
+장시간 검증 패키지에는 Windows 실제 탐사 여섯 구간을 거쳐 저장된 `starter/1920/latest.zip`과 `latest.json`도 들어 있습니다. 기본 실행은 두 번의 탐사 평가에서 좌우 입력이 더 고르게 나온 512스텝 모델을 사용합니다. 1,920스텝 모델을 선택하려면 별도 출력 폴더로 실행하세요. `-ChooseGame`으로 게임을 선택합니다.
+
+```powershell
+powershell -NoProfile -STA -ExecutionPolicy Bypass -File .\scripts\start_windows.ps1 -ChooseGame -Checkpoint .\starter\1920\latest.zip -Out runs/local-exploration-1920
+```
+
+1,920스텝 실험을 재개할 때는 같은 `-Out runs/local-exploration-1920`을 사용합니다. [실제 장시간 학습과 모델 비교](verification.md)
