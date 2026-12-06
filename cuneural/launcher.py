@@ -3,7 +3,7 @@
 Starts ``scripts/run_survival.py`` as a child process and shows its JSON status
 lines: current action, reward components, an episode-return graph, checkpoints
 and errors. Pause/Resume/Stop go to the child's stdin; Emergency stop kills the
-child and releases every key and mouse button. The child also listens for F12.
+child and releases every key and mouse button. The child also listens for Pause/Break and Ctrl+Shift+X.
 
 Run:  python -m cuneural.launcher
 """
@@ -93,7 +93,7 @@ class Launcher(tk.Tk):
         ttk.Button(b, text="Pause", command=lambda: self._send("pause")).pack(side="left")
         ttk.Button(b, text="Resume", command=lambda: self._send("resume")).pack(side="left")
         ttk.Button(b, text="Stop", command=lambda: self._send("stop")).pack(side="left")
-        tk.Button(b, text="EMERGENCY STOP (F12)", bg="#c62828", fg="white", command=self.emergency).pack(side="left", padx=12)
+        tk.Button(b, text="EMERGENCY STOP (Pause / Ctrl+Shift+X)", bg="#c62828", fg="white", command=self.emergency).pack(side="left", padx=12)
         ttk.Button(b, text="Open run folder", command=self._open_run).pack(side="right")
         self.status = tk.StringVar(value="idle")
         ttk.Label(self, textvariable=self.status, padding=(6, 0)).pack(fill="x")
@@ -111,7 +111,8 @@ class Launcher(tk.Tk):
         mid.columnconfigure(0, weight=1)
         mid.columnconfigure(1, weight=1)
         mid.rowconfigure(1, weight=1)
-        self.bind_all("<F12>", lambda e: self.emergency())
+        self.bind_all("<Pause>", lambda e: self.emergency())
+        self.bind_all("<Control-Shift-X>", lambda e: self.emergency())
 
     def _browse(self, key, kind):
         p = filedialog.askopenfilename(filetypes=kind)

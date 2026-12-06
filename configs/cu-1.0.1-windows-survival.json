@@ -1,5 +1,5 @@
 {
-  "_comment": "Real game (research copy with the bridge mod). Only verified controls/signals are enabled; see docs/bridge/signals.md. Mining control (left_hold on an aimed adjacent block) verified in run 47607608907; aim grid step ~1 block at 1024x768.",
+  "_comment": "Real game (research copy with the bridge mod). Only verified controls/signals are enabled; see docs/bridge/signals.md. Mining control (left_hold on an aimed adjacent block) verified in run 47607608907; aim grid step ~1 block at 1024x768. Removal counter (terrain_removed) verified in run 47608046608.",
   "backend": "game",
   "vision_from": "cu-1.0.1-windows-exploration.json",
   "vision_overrides": {
@@ -39,7 +39,8 @@
   "reward": {
     "verified": [
       "pos_x",
-      "pos_y"
+      "pos_y",
+      "terrain_removed"
     ],
     "cell_w": 6.0,
     "cell_h": 4.0,
@@ -48,6 +49,9 @@
     "wall_push_after": 3,
     "min_move": 0.05,
     "max_step_dist": 40.0,
-    "mining_cap": 50
+    "mining_cap": 30,
+    "weights": {
+      "mining": 0.3
+    }
   }
 }

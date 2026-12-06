@@ -21,7 +21,7 @@ concurrency:
 jobs:
   probe:
     runs-on: windows-2025
-    timeout-minutes: 40
+    timeout-minutes: 45
     env:
       BEPINEX_URL: https://github.com/BepInEx/BepInEx/releases/download/v5.4.23.2/BepInEx_win_x64_5.4.23.2.zip
       BEPINEX_SHA256: f752ce4e838f4c305b9da1404b6745f2cff23b8bfd494f79f0c84d0a01f59b46
@@ -105,15 +105,15 @@ jobs:
           if (-not (Test-Path "$env:RUNNER_TEMP\rc\BepInEx\plugins\CUNeuralBridge.dll")) { throw "bridge dll missing" }
           Remove-Item -Recurse -Force "$env:RUNNER_TEMP\rc"
           Write-Host "install_bridge.ps1 ok"
-      - name: Survival env on the real game (short training smoke; untrained policy)
+      - name: Survival env on the real game (short real-game training run)
         if: success() || failure()
-        timeout-minutes: 12
+        timeout-minutes: 20
         shell: bash
         env:
           CUNEURAL_WATCH: Body,Limb,PlayerCamera,PreRunScript,TutorialHandler
         run: |
           python scripts/run_survival.py --config configs/cu-1.0.1-windows-survival.json --mode train \
-            --algo maskable --steps 256 --seconds 420 --checkpoint-every 128 \
+            --algo maskable --steps 2048 --seconds 840 --checkpoint-every 256 \
             --game "$CU_GAME_DIR/CasualtiesUnknown.exe" --run-dir runs/winbridge/survival < /dev/null \
             | python -c "
           import json, sys, collections
@@ -154,5 +154,6 @@ jobs:
             runs/winbridge/report.json
             runs/winbridge/private_diagnostics.tgz.enc
             runs/winbridge/private_diagnostics.key.enc
+            runs/winbridge/survival/checkpoints/*.zip
           retention-days: 7
           if-no-files-found: warn

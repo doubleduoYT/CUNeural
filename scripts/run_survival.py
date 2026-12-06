@@ -5,7 +5,8 @@ Prints one JSON status line per event on stdout (``{"event": ...}``) and accepts
 ``pause`` / ``resume`` / ``stop`` lines on stdin. Safety:
   * input only goes to the launched game window (foreground check every step);
   * every key/button is released after each step, on pause, stop, error and exit;
-  * emergency stop: F12 (global hotkey on Windows) or a ``STOP`` file in the run folder.
+  * emergency stop: Pause/Break or Ctrl+Shift+X (global hotkeys on Windows; F12 is reserved by
+    Windows for debuggers) or a ``STOP`` file in the run folder.
 """
 
 from __future__ import annotations
@@ -68,15 +69,18 @@ class Control:
         import ctypes
         from ctypes import wintypes
         user32 = ctypes.windll.user32
-        if not user32.RegisterHotKey(None, 1, 0, 0x7B):  # VK_F12
-            emit(event="warning", message="F12 hotkey unavailable; use the Stop button or a STOP file")
+        ok = [user32.RegisterHotKey(None, 1, 0x4000, 0x13),        # Pause/Break (MOD_NOREPEAT)
+              user32.RegisterHotKey(None, 2, 0x4000 | 0x2 | 0x4, 0x58)]  # Ctrl+Shift+X
+        emit(event="hotkeys", pause_break=bool(ok[0]), ctrl_shift_x=bool(ok[1]))
+        if not any(ok):
+            emit(event="warning", message="no global hotkey available; use the Stop button or a STOP file")
             return
         msg = wintypes.MSG()
         while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) != 0:
             if msg.message == 0x0312:  # WM_HOTKEY
                 self.stopped.set()
                 release_everything()
-                emit(event="emergency_stop", source="F12")
+                emit(event="emergency_stop", source="hotkey")
 
     def check(self):
         if self.stop_file.exists():
