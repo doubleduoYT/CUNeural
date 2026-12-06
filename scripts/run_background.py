@@ -204,7 +204,7 @@ def main():
     from cuneural.adaptive_navigation import Navigator, FEATURES as NAV_FEATURES
     from cuneural.adaptive_features import AdaptiveExtractor
     from cuneural.actions import ActionConfig, decode
-    from cuneural.demonstrations import DemoWriter, label_interval, load_chunks, offline_model, behavior_clone, adaptive_kwargs, read_chunk
+    from cuneural.demonstrations import DemoWriter, DemoContinuity, label_interval, load_chunks, offline_model, behavior_clone, adaptive_kwargs, read_chunk
     from gymnasium import spaces
     from scripts.run_survival import load_config, make_model
     from stable_baselines3.common.callbacks import BaseCallback
@@ -334,7 +334,7 @@ def main():
             raise RuntimeError("Close existing C:U instances first.")
     if args.record_demo:
         print("MANUAL RECORDING: enter a normal expedition and play yourself. Only allowlisted C:U controls and game observations are recorded, locally.")
-        print("Recording pauses on focus loss. Pause/menu or loss of expedition readiness ends this session.")
+        print("Recording pauses on focus loss, pause/menu or scene changes; resumes after stable observations.")
     else:
         print("This experimental mode does not use your desktop keyboard/mouse.")
         print("Enter a normal expedition, walk out of the pod to open ground, then switch to another window.")
@@ -368,7 +368,7 @@ def main():
     threading.Thread(target=poll_stop, daemon=True).start()
     ch = Channel(temp, stopped)
 
-    def state():
+    def state(allow_unavailable=False):
         if proc is not None and proc.poll() is not None:
             raise GameExited("Game process closed.")
         try:
@@ -379,7 +379,7 @@ def main():
             raise
         s = response["state"]
         reason = readiness(response)
-        if reason:
+        if reason and not allow_unavailable:
             raise ExpeditionUnavailable(reason)
         s["source"] = "game"
         s["bridge_realtime"] = response.get("realtime")
@@ -737,22 +737,38 @@ def main():
             dest=Path.home()/"CUNeural"/"demonstrations"/time.strftime("%Y%m%d_%H%M%S")
             writer=DemoWriter(dest,profile,env.action_cfg,env.observation_space)
             total=skipped=0
+            segments=0
+            continuity=DemoContinuity()
             recording=False
             before=None
             obs=None
             before_good=False
+            def clear_demo_context():
+                nonlocal origin, before, before_good, obs, terrain_memory, stamina, water, navigator
+                origin=None
+                before=None
+                before_good=False
+                obs=None
+                latest.clear()
+                env.frames.clear()
+                terrain_memory=TerrainMemory()
+                stamina=StaminaControl(args.stamina_max)
+                water=WaterSafety(args.water_signal)
+                navigator=Navigator()
             start=time.monotonic()
             emit(event="demo_recording",path=str(dest),seconds=args.seconds)
             try:
                 while not stopped() and time.monotonic()-start<args.seconds and total<args.steps:
                     if proc.poll() is not None:raise GameExited("Game process closed during manual recording")
                     head=bridge.call("ping")
-                    if head.get("focused") is not True:
+                    if head.get("focused") is not True or not isinstance(head.get("timeScale"),(int,float)) or head["timeScale"]<=0:
                         if recording:
                             bridge.call("demo_stop")
-                            recording=False;before=None;before_good=False
-                            env.frames.clear()
-                            emit(event="demo_paused",reason="game not focused")
+                            recording=False
+                            continuity.reset()
+                            clear_demo_context()
+                            writer.flush()
+                            emit(event="demo_paused",reason="game unfocused or paused",samples=total)
                         time.sleep(.25)
                         continue
                     if not recording:
@@ -761,20 +777,28 @@ def main():
                         emit(event="demo_active",message="Play normally; no virtual controls are sent")
                     time.sleep(.12)
                     image,cap=ch.call("capture")
-                    after,head=state()
+                    after,head=state(allow_unavailable=True)
                     if "demo_input" not in after:
                         raise RuntimeError("Manual telemetry missing; install the updated bridge")
-                    good=(cap.get("focused") is True and head.get("focused") is True and
+                    good=(readiness(head) is None and after["demo_input"].get("invalid_frames")==0 and
+                          cap.get("focused") is True and head.get("focused") is True and
                           cap.get("body_id")==after.get("body_id") and
                           isinstance(head.get("frame"),int) and
                           0<=head["frame"]-cap["frame"]<=120 and cap["frame"]>last_frame)
                     last_frame=cap["frame"]
-                    if before is not None and before.get("depth_identity")!=after.get("depth_identity"):
-                        raise ExpeditionUnavailable("Player or scene changed during recording; start a new recording")
-                    if before is not None and math.hypot(after["pos_x"]-before["pos_x"],after["pos_y"]-before["pos_y"])>120:
-                        raise ExpeditionUnavailable("Large position discontinuity during recording")
+                    ready,boundary=continuity.advance(after,good)
+                    if boundary:
+                        if before is not None:
+                            segments+=1
+                            skipped+=1
+                            writer.flush()
+                            emit(event="demo_segment_reset",reason=boundary,samples=total,segments=segments)
+                        clear_demo_context()
+                    if not good or continuity.previous is None:
+                        time.sleep(.15)
+                        continue
                     label=None
-                    if before is not None and before_good and good and obs is not None:
+                    if ready and before is not None and before_good and obs is not None:
                         elapsed=after["bridge_realtime"]-before["bridge_realtime"]
                         label=label_interval(before,after,env.action_cfg,cfg["tick_seconds"],elapsed)
                         if label is not None:
@@ -816,7 +840,7 @@ def main():
                 try:bridge.call("demo_stop")
                 except Exception:pass
                 writer.flush()
-                emit(event="demo_saved",path=str(dest),samples=writer.total,discarded=skipped,chunks=writer.chunks)
+                emit(event="demo_saved",path=str(dest),samples=writer.total,discarded=skipped,chunks=writer.chunks,segment_resets=segments)
             return
         # Keep the bridge and screenshot data source independent of foreground desktop.
         emit(event="phase", phase="model_initializing")
