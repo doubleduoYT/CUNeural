@@ -169,7 +169,7 @@ jobs:
           python-version: '3.11'
       - if: inputs.mode == 'calibrate-windows'
         run: python -m pip install opencv-python-headless mss pyautogui gdown google-auth
-      - if: inputs.mode == 'vision-windows'
+      - if: inputs.mode == 'vision-windows' && inputs.scenario != 'local-smoke'
         run: |
           python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.7.1
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -221,9 +221,9 @@ jobs:
           $exe = $env:GAME_EXE
           if (-not $exe) { $exe = 'Casualties Unknown/CasualtiesUnknown.exe' }
           $game = Join-Path private/game $exe
-          python -m scripts.train_local --game-exe "$game" --checkpoint runs/resume/latest.zip --out runs/vision --hours 0.15 --chunk-steps 64 --max-steps 64 --save-every 64
+          powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File scripts/start_windows.ps1 -GameExe "$game" -Checkpoint runs/resume/latest.zip -Out runs/vision -Hours 0.15 -ChunkSteps 64 -MaxSteps 64 -SaveEvery 64
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python -m scripts.train_local --game-exe "$game" --out runs/vision --hours 0.15 --chunk-steps 64 --max-steps 64 --save-every 64
+          powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File scripts/start_windows.ps1 -Out runs/vision -Hours 0.15 -ChunkSteps 64 -MaxSteps 64 -SaveEvery 64
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $sessions = @(Get-Content runs/vision/sessions.jsonl | ForEach-Object { ConvertFrom-Json -InputObject $_ })
           if ($sessions.Count -ne 2 -or $sessions[0].saved_step -ne $sessions[0].from_step + 64 -or
