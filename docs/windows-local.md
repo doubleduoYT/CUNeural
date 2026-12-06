@@ -34,3 +34,13 @@ powershell -NoProfile -STA -ExecutionPolicy Bypass -File .\scripts\start_windows
 ```
 
 1,920스텝 실험을 재개할 때는 같은 `-Out runs/local-exploration-1920`을 사용합니다. [실제 장시간 학습과 모델 비교](verification.md)
+
+## PPO 업데이트 폭을 줄인 실험 설정
+
+`configs/ppo-conservative.json`에서 학습률과 목표 KL을 조절할 수 있습니다. 이 파일은 PPO 훈련에만 적용됩니다. 게임 보정 파일과 행동, 관측, 보상은 같은 프로필을 사용합니다. 아래 명령은 기본 학습과 별도 출력 폴더에서 시작합니다.
+
+```powershell
+powershell -NoProfile -STA -ExecutionPolicy Bypass -File .\scripts\start_windows.ps1 -ChooseGame -PpoOverrides .\configs\ppo-conservative.json -Out runs/local-exploration-conservative
+```
+
+같은 출력 폴더에서 재개하면 체크포인트에 저장된 PPO 설정을 사용합니다. `-PpoOverrides`를 다시 전달하면 해당 설정으로 덮어씁니다.
