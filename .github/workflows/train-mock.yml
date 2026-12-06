@@ -87,7 +87,7 @@ jobs:
           rm -f out/${{ matrix.arm }}_seed${{ matrix.seed }}/report.json
           python scripts/train_survival.py --algos ${{ matrix.arm }} --train-seeds ${{ matrix.seed }} \
             --steps ${{ needs.plan.outputs.steps }} --eval-every 100000 --curriculum \
-            --replay ${{ needs.plan.outputs.replay }} --threads 4 --final-eval-all \
+            --replay ${{ needs.plan.outputs.replay }} --demote-after 5 --threads 4 --final-eval-all \
             --max-minutes ${{ needs.plan.outputs.minutes }} --out out
           cp out/report.json out/${{ matrix.arm }}_seed${{ matrix.seed }}/report.json
       - name: Record a short labelled MOCK evaluation video (levels 1-7, held-out seed)
