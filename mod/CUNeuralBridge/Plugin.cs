@@ -473,11 +473,12 @@ namespace CUNeural.Bridge
         readonly bool _demoEnabled = Environment.GetEnvironmentVariable("CUNEURAL_DEMO") == "1";
         readonly int[] _demoHeld = new int[16], _demoDown = new int[16], _demoUp = new int[16];
         int _demoFrames, _demoInvalid, _demoBody;
+        bool _demoRecording;
         bool _demoPointer;
         Vector2 _demoStartScreen, _demoEndScreen, _demoStartWorld;
         void DemoSample()
         {
-            if (!_demoEnabled) return;
+            if (!_demoEnabled || !_demoRecording) return;
             if (!Application.isFocused || Time.timeScale <= 0 || _body == null)
             { _demoInvalid++; return; }
             int id = _body.GetInstanceID();
@@ -527,7 +528,7 @@ namespace CUNeural.Bridge
 
         void DemoReport(StringBuilder sb)
         {
-            if (!_demoEnabled) return;
+            if (!_demoEnabled || !_demoRecording) return;
             sb.Append(",\"demo_input\":{\"frames\":").Append(_demoFrames)
               .Append(",\"invalid_frames\":").Append(_demoInvalid)
               .Append(",\"body_id\":").Append(_demoBody).Append(",\"held\":");
@@ -537,6 +538,11 @@ namespace CUNeural.Bridge
             sb.Append(",\"pointer_start\":").Append(_demoPointer ? Json.Val(_demoStartScreen) : "null")
               .Append(",\"pointer_end\":").Append(_demoPointer ? Json.Val(_demoEndScreen) : "null")
               .Append(",\"pointer_world\":").Append(_demoPointer ? Json.Val(_demoStartWorld) : "null").Append("}");
+            DemoReset();
+        }
+
+        void DemoReset()
+        {
             Array.Clear(_demoHeld, 0, _demoHeld.Length);
             Array.Clear(_demoDown, 0, _demoDown.Length);
             Array.Clear(_demoUp, 0, _demoUp.Length);
@@ -574,6 +580,8 @@ namespace CUNeural.Bridge
             sb.Append("{\"ok\":true,");
             Header(sb);
             if (cmd == "ping") { }
+            else if (cmd == "demo_start" && _demoEnabled) { DemoReset(); _demoRecording = true; }
+            else if (cmd == "demo_stop" && _demoEnabled) { _demoRecording = false; DemoReset(); }
             else if (cmd == "state") { sb.Append(",\"objects\":"); Objects(sb); }
             else if (cmd == "types") { sb.Append(",\"types\":"); SceneTypes(sb); }
             else if (cmd == "get_state") { sb.Append(",\"schema\":\"cuneural.state.v1-draft\",\"state\":"); State(sb); }
