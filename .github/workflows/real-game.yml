@@ -188,7 +188,7 @@ jobs:
           mkdir -p "$CU_GAME_DIR/BepInEx/config"
           printf '[Chainloader]\r\nHideManagerGameObject = true\r\n' > "$CU_GAME_DIR/BepInEx/config/BepInEx.cfg"
           m="$CU_GAME_DIR/CasualtiesUnknown_Data/Managed"
-          refs=(-r:"$m/UnityEngine.dll" -r:"$m/UnityEngine.CoreModule.dll" -r:"$CU_GAME_DIR/BepInEx/core/BepInEx.dll" -r:"$CU_GAME_DIR/BepInEx/core/0Harmony.dll")
+          refs=(-r:"$m/UnityEngine.dll" -r:"$m/UnityEngine.CoreModule.dll" -r:"$m/UnityEngine.InputLegacyModule.dll" -r:"$CU_GAME_DIR/BepInEx/core/BepInEx.dll" -r:"$CU_GAME_DIR/BepInEx/core/0Harmony.dll")
           mkdir -p "$CU_GAME_DIR/BepInEx/plugins"
           dll="$CU_GAME_DIR/BepInEx/plugins/CUNeuralBridge.dll"
           # Prefer the game's own corlib so the plugin binds to exactly what Unity loads.
