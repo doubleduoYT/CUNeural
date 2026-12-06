@@ -235,7 +235,8 @@ def main():
             raise RuntimeError("Close existing C:U instances first.")
     print("This experimental mode does not use your desktop keyboard/mouse.")
     print("Enter a normal expedition, walk out of the pod to open ground, then switch to another window.")
-    print("Do not minimize the game. Stop: Pause/Break, Ctrl+Shift+X, or Ctrl+C in this console.")
+    print("Alt+Tab once to hand over control; subsequent focus changes are allowed. Do not minimize the game.")
+    print("Stop: Pause/Break, Ctrl+Shift+X, or Ctrl+C in this console.")
     if input("Type YES to launch: ").strip() != "YES":
         return
     run = ROOT / "runs" / ("background_" + time.strftime("%Y%m%d_%H%M%S"))
@@ -346,8 +347,9 @@ def main():
         emit(event="phase", phase="capturing_background_frame")
         _, first = ch.call("capture")
         emit(event="capture_result", frame=first["frame"], size=first.get("capture_size"), focused=first.get("focused"))
-        if first.get("focused") is not False:
-            raise RuntimeError("Probe requires actual background rendering.")
+        # Initial Alt+Tab authorizes the handoff. Later focus changes are
+        # diagnostic only: this channel never injects desktop input.
+        emit(event="focus_policy",initial_capture_focused=first.get("focused"),policy="game_local_input_any_focus")
         verified_moves = set()
         previous_frame = first["frame"]
         before_idle, _ = state()
@@ -363,8 +365,7 @@ def main():
             if verified_moves == {"left", "right"}:
                 break
             before, head = state()
-            if head.get("focused") is not False:
-                raise RuntimeError("Keep C:U in the background during the probe.")
+            focused_before = head.get("focused")
             emit(event="phase", phase="virtual_input_probe", move=move, attempt=attempt)
             start_frame = head.get("frame")
             _, result = ch.action(move, 0, .5, .5, 2.5)
@@ -375,7 +376,9 @@ def main():
             expected = dx < -.05 if move == "left" else dx > .05
             reads = (result.get("key_reads") or 0) + (result.get("axis_reads") or 0)
             continuous = math.hypot(dx, after["pos_y"]-before["pos_y"]) <= 120
-            verified = advanced and continuous and result.get("focused") is False and head.get("focused") is False and reads > 0 and expected
+            same_body = before.get("depth_identity") == after.get("depth_identity")
+            verified = advanced and continuous and same_body and reads > 0 and expected
+            background_observed = (focused_before is False and result.get("focused") is False and head.get("focused") is False)
             if verified:
                 verified_moves.add(move)
             emit(event="background_probe", move=move, attempt=attempt, dx=round(dx, 4),
@@ -385,7 +388,9 @@ def main():
                  consciousness=after.get("consciousness"),
                  frames_elapsed=result["frame"]-start_frame if isinstance(start_frame, int) else None,
                  active_frames=result.get("active_frames"), action_started=result.get("action_started"),
-                 frame_advanced=advanced, focused=result.get("focused"), verified=verified,
+                 frame_advanced=advanced, focused=result.get("focused"),
+                 focused_before=focused_before, focused_after=head.get("focused"),
+                 background_observed=background_observed, verified=verified,
                  verified_directions=sorted(verified_moves))
             if verified_moves != {"left", "right"}:
                 # A neutral interval avoids counting momentum from the previous
@@ -394,7 +399,7 @@ def main():
                 previous_frame = neutral["frame"]
         if verified_moves != {"left", "right"}:
             raise RuntimeError("Bounded probe finished; verified directions: " + str(sorted(verified_moves)) + ". No training started.")
-        emit(event="probe_pass", scope="background movement and in-game screenshot only")
+        emit(event="probe_pass", scope="game-local bidirectional movement and in-game screenshot; focus independent")
         if not args.train:
             return
         frontier, terrain_memory = DepthFrontier(), TerrainMemory()
