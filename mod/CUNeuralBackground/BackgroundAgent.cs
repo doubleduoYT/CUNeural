@@ -248,7 +248,7 @@ namespace CUNeural.Background
         void OnDestroy()
         {
             armed = false; key = mouse = 0;
-            if (harmony != null) harmony.UnpatchAll("org.cuneural.background");
+            if (harmony != null) harmony.UnpatchSelf();
         }
     }
 }
