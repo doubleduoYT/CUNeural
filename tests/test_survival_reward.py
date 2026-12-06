@@ -1,0 +1,107 @@
+import math
+
+from cuneural.survival_reward import RewardConfig, SurvivalReward
+
+
+def st(x, y=0.0, **kw):
+    return {"player_found": True, "pos_x": x, "pos_y": y, **kw}
+
+
+def make(**kw):
+    return SurvivalReward(RewardConfig.from_dict(kw))
+
+
+def test_back_and_forth_pays_once():
+    r = make(cell_w=1.0, stall_after=1000)
+    r.reset(st(0.5))
+    total = 0.0
+    for i in range(20):
+        _, comp, _ = r.step(st(1.5 if i % 2 == 0 else 0.5), "right" if i % 2 == 0 else "left")
+        total += comp["novelty"]
+    assert math.isclose(total, 0.2)  # only cell 1 was new
+
+
+def test_backtracking_then_new_ground_pays_novelty():
+    r = make(cell_w=1.0, stall_after=1000)
+    r.reset(st(5.5))
+    for x in (4.5, 3.5):  # going left first: new cells too
+        r.step(st(x), "left")
+    for x in (4.5, 5.5):  # back over known ground: nothing
+        _, comp, _ = r.step(st(x), "right")
+        assert comp["novelty"] == 0
+    _, comp, _ = r.step(st(6.5), "right")
+    assert comp["novelty"] > 0
+
+
+def test_wall_push_penalty_and_dead_end():
+    r = make(cell_w=1.0, stall_after=3, wall_push_after=2)
+    r.reset(st(0.5))
+    infos = []
+    for move in ["right"] * 4 + ["left"] * 4:
+        _, comp, info = r.step(st(0.5), move)
+        infos.append(info)
+    assert r.stats["wall_push_steps"] > 0
+    assert any(i.get("dead_end") for i in infos) and r.stats["dead_ends"] == 1
+
+
+def test_escape_bonus_once_after_stall():
+    r = make(cell_w=1.0, stall_after=3)
+    r.reset(st(0.5))
+    for _ in range(5):
+        r.step(st(0.5), "none")
+    _, comp, info = r.step(st(1.5), "right")
+    assert comp["escape"] > 0 and info.get("escaped")
+    _, comp, _ = r.step(st(2.5), "right")
+    assert comp["escape"] == 0
+
+
+def test_vertical_cells_only_when_pos_y_verified():
+    r = make(cell_w=10.0, cell_h=1.0, stall_after=1000)
+    r.reset(st(0.5, 0.5))
+    _, comp, _ = r.step(st(0.5, 5.5), "none")
+    assert comp["novelty"] == 0
+    r2 = make(cell_w=10.0, cell_h=1.0, stall_after=1000, verified=["pos_x", "pos_y"])
+    r2.reset(st(0.5, 0.5))
+    _, comp, _ = r2.step(st(0.5, 5.5), "none")
+    assert comp["novelty"] > 0
+
+
+def test_missing_nan_and_teleport_fail_closed():
+    r = make(cell_w=1.0)
+    r.reset(st(0.5))
+    assert r.step(None)[2]["valid"] is False
+    assert r.step({"player_found": False})[2]["valid"] is False
+    assert r.step(st(float("nan")))[2]["valid"] is False
+    _, comp, info = r.step(st(500.0), "right")
+    assert info["valid"] is False and comp["novelty"] == 0
+    _, comp, info = r.step(st(501.5), "right")  # latched until reset
+    assert info["valid"] is False and comp["novelty"] == 0
+    r.reset(st(0.5))
+    assert r.step(st(1.5), "right")[1]["novelty"] > 0
+
+
+def test_unverified_terms_are_off():
+    r = make(cell_w=1.0)
+    r.reset(st(0.5, hunger=50, blood_volume=100))
+    _, comp, info = r.step(st(0.5, hunger=90, blood_volume=10, terrain_removed_delta=3, dead=True,
+                              context={"forced_alive": False},
+                              since_last={"max_drop": 99}), "none")
+    assert comp["mining"] == comp["vitals"] == comp["fall"] == comp["death"] == 0
+    assert {"mining", "vitals", "fall", "death"} <= set(info["disabled"])
+
+
+def test_death_ignored_when_forced_alive_and_mining_capped():
+    r = make(cell_w=1.0, verified=["pos_x", "death", "terrain_removed"], mining_cap=2)
+    r.reset(st(0.5))
+    _, comp, info = r.step(st(0.5, dead=True, context={"forced_alive": True}))
+    assert comp["death"] == 0 and not info.get("terminal")
+    _, comp, _ = r.step(st(0.5, terrain_removed_delta=5))
+    assert math.isclose(comp["mining"], 0.6)
+    _, comp, _ = r.step(st(0.5, terrain_removed_delta=5))
+    assert comp["mining"] == 0
+
+
+def test_total_is_clipped():
+    r = make(cell_w=1.0, weights={"novelty": 50.0})
+    r.reset(st(0.5))
+    assert r.step(st(1.5), "right")[0] == 1.0
