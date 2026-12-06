@@ -46,7 +46,7 @@ def test_bounded_rest_releases_movement_and_keeps_mining_blocked():
     for _ in range(8):
         c.feedback(st(20),st(20),action(),0,False)
     m=heads(c.mask(a.mask(),a,st(20),True),a)
-    assert m[0].all()
+    assert m[0].all() and m[1].all()
     assert m[4].tolist()==[True,False,False,False,False]
 
 
@@ -116,3 +116,12 @@ def test_hybrid_policy_supports_dict_observations():
     obs,_=env.reset()
     a,_=model.predict(obs,action_masks=env.action_masks())
     assert env.action_space.contains(a)
+
+
+def test_exertion_proxy_is_explicitly_missing_or_derived():
+    c=StaminaControl()
+    assert c.exertion_proxy(st(None)) is None
+    assert c.exertion_proxy(st(15))=="totally_exhausted"
+    assert c.exertion_proxy(st(32))=="highly_exerted"
+    assert c.exertion_proxy(st(55))=="slightly_exerted"
+    assert c.exertion_proxy(st(80))=="none"
