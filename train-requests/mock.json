@@ -5,4 +5,4 @@
  "resume_run_id": "47652600159",
  "replay": 0.25,
  "max_parallel": 20,
- "note": "phase 2: every arm continues from phase-1 checkpoints (run 47652600159) on the 7-level curriculum (adds the climb-and-mine level 6 and mixed level 7); recurrent_dynmask starts fresh (no phase-1 checkpoint) and is compared at equal step counts. Labelled mock video per arm. Queued behind phase 1 by the concurrency group."}
+ "note": "phase 2: every arm continues from phase-1 checkpoints (run 47652600159) on the 7-level curriculum (adds the climb-and-mine level 6 and mixed level 7); recurrent_dynmask starts fresh (no phase-1 checkpoint) and is compared at equal step counts. Labelled mock video per arm. Queued behind phase 1 by the concurrency group. (re-queued with the random re-evaluation fix)"}
