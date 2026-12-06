@@ -33,14 +33,42 @@ Input is sent only while the game window has focus.
 
 Mock (any OS): `python scripts/train_survival.py --config configs/mock-survival.json`.
 
+## Results so far (kept separate by data source)
+
+**Actual game, scripted checks** (`docs/bridge/signals.md`)
+- Mining control verified, and so is the block-removal counter.
+- Open-floor jump verified: holding space ≥0.4 s worked 18/18 over 6 runs.
+- Block damage persistence: partial evidence.
+- Wall climb / wall jump: **not verified**.
+
+**Actual game, PPO** (early policy, no learned skill claimed)
+- Run 47628277671: MaskablePPO, 3,300 steps in 120 min. Each episode ended in a crashing template reset, fixed by the soft reset (094e44a).
+- Training resumes in `train-game` runs requested through `train-requests/request.json`.
+
+**Mock tile world, mining curriculum** (`scripts/compare_report.py`)
+- Setup: 400k steps, stochastic evaluation on 8 held-out seeds, gate left_start≥0.7 and passed_mined≥1.
+- 4-level curriculum, by arm:
+
+| arm | seeds clearing level 1 | mean steps to level 1 | furthest |
+| --- | --- | --- | --- |
+| random | 0/2 | – | – |
+| MaskablePPO | 2/2 | 125k | level 1 |
+| MaskablePPO + RND | 2/2 | 325k | level 2 (seed 1) |
+| Recurrent + mask (reduced actions) | 1/2 | 350k (seed 0) | level 1 |
+| RecurrentPPO | in progress | | |
+
+- A rerun on the 5-level curriculum with replay is in progress.
+- Recurrent + mask: SB3-Contrib has no single algorithm for this. `cuneural/reduced.py` removes the statically masked sub-actions exactly, so RecurrentPPO only sees allowed actions.
+
 ## What is NOT done / not verified (honest list)
 
 * Mining on the real game: the **control** is verified (left button held on an
   aimed adjacent block removes it, 3/3 scripted trials) and enabled in the game
   config; the removal counter used for the mining **reward** is verified (3/3) and the
   reward term is on (capped). No policy has learned to mine on the real game yet.
-* Open-floor jump (unknown condition), death (not observable in Basic Training),
-  vitals rewards (need controlled tests), UI panel use (open/closed state unread).
-* No trained policy beats the random reference on the mock yet at 30k steps.
-* No real-game training beyond CI smoke runs; no gameplay video published
+* Wall climb / wall jump, death (not observable in Basic Training), UI panel use
+  (open/closed state unread). Vitals reward counts deterioration only.
+* Mock policies learn to mine through 1-block and (one seed) 2–3-block plugs; this
+  is mock evidence only and does not transfer automatically to the real game.
+* Real-game training so far is short (thousands of steps); no gameplay video published
   (`publish_actual_media` stays false without owner approval).
