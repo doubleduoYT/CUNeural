@@ -61,7 +61,15 @@ class Channel:
         self.seq += 1
         tmp = self.dir / "command.tmp"
         tmp.write_text(f"{self.seq} {command}", encoding="ascii")
-        os.replace(tmp, self.dir / "command.txt")
+        deadline = time.monotonic() + 2
+        while True:
+            try:
+                os.replace(tmp, self.dir / "command.txt")
+                break
+            except PermissionError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(.025)
         return self.seq
 
     def stop(self):
@@ -69,39 +77,63 @@ class Channel:
 
     def call(self, command, timeout=30):
         import cv2
+        import numpy as np
         seq = self.send(command)
         deadline = time.monotonic() + timeout
         reply = self.dir / f"reply_{seq}.json"
         image = self.dir / f"frame_{seq}.png"
+        last_io = None
+        retries = 0
         while time.monotonic() < deadline:
             if self.stopped():
                 raise KeyboardInterrupt
             if not self.game_alive():
                 raise GameExited("Game process closed while awaiting action result.")
-            if reply.exists():
+            try:
                 data = json.loads(reply.read_text(encoding="utf-8"))
-                if data.get("ok") is not True or data.get("seq") != seq:
+            except FileNotFoundError:
+                time.sleep(.025)
+                continue
+            except (PermissionError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+                last_io = type(exc).__name__ + ": reply"
+                retries += 1
+                time.sleep(.05)
+                continue
+            else:
+                if not isinstance(data, dict) or data.get("ok") is not True or data.get("seq") != seq:
                     raise RuntimeError("Game frame capture failed.")
-                frame = cv2.imread(str(image))
+                try:
+                    frame = cv2.imdecode(np.frombuffer(image.read_bytes(),dtype=np.uint8),cv2.IMREAD_COLOR)
+                except (FileNotFoundError, PermissionError, cv2.error) as exc:
+                    last_io = type(exc).__name__ + ": image"
+                    retries += 1
+                    time.sleep(.05)
+                    continue
                 if frame is None or min(frame.shape[:2]) < 84:
-                    raise RuntimeError("In-game screenshot missing or too small.")
+                    last_io = "image missing, incomplete or too small"
+                    retries += 1
+                    time.sleep(.05)
+                    continue
                 # World aiming is resolved inside Unity; capture resizing does not
                 # change virtual input coordinates.
                 h, w = frame.shape[:2]
                 data["capture_size"] = [w, h]
                 if (w, h) != (1024, 768):
-                    import numpy as np
                     scale = min(1024 / w, 768 / h)
                     nw, nh = max(1, round(w * scale)), max(1, round(h * scale))
                     resized = cv2.resize(frame, (nw, nh), interpolation=cv2.INTER_AREA)
                     frame = np.zeros((768, 1024, 3), dtype=np.uint8)
                     left, top = (1024 - nw) // 2, (768 - nh) // 2
                     frame[top:top+nh, left:left+nw] = resized
-                reply.unlink()
-                image.unlink()
+                for path in (reply,image):
+                    try:
+                        path.unlink(missing_ok=True)
+                    except OSError as exc:
+                        emit(event="capture_cleanup_warning",seq=seq,error=type(exc).__name__)
+                if retries:
+                    emit(event="capture_io_recovered",seq=seq,retries=retries)
                 return frame, data
-            time.sleep(.025)
-        raise RuntimeError("Game render/input timeout. Keep the game open, not minimized.")
+        raise RuntimeError(f"Game render/input timeout (seq={seq}, io_retries={retries}, last_io={last_io}). Keep the game open, not minimized.")
 
     def action(self, move, mouse, x, y, seconds):
         if move not in ("none", "left", "right") or mouse not in (0, 1):
