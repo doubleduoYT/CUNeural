@@ -8,7 +8,7 @@ on:
         default: mock
       scenario:
         type: choice
-        options: [training, expedition]
+        options: [training, expedition, exploration]
         default: training
       model:
         type: choice

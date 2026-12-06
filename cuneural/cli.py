@@ -69,6 +69,7 @@ class Telemetry(BaseCallback):
                 "steps": self.num_timesteps, "seconds": round(elapsed, 2),
                 "steps_per_second": round((self.num_timesteps - self.starts) / max(elapsed, 0.001), 2),
                 "action": info["action"], "distance": info.get("distance"),
+                "camera_cells": info.get("camera_cells"), "camera_calibrated": info.get("camera_calibrated"),
                 "death_cause": info.get("death_cause"),
                 "episodes": self.episodes, "goal_rate": self.goals / max(self.episodes, 1),
                 "mean_return": float(np.mean(self.returns)) if self.returns else None,
@@ -232,6 +233,7 @@ def run_episode(env, agent, seed, writer=None, until=None, model_label="random")
     reward = 0.0
     info = {}
     action_counts = Counter()
+    tracked_steps = stalls = 0
     right_actions = {entry["name"] for entry in env.actions if "d" in entry.get("keys", [])}
     right_streak = longest_right_streak = 0
     while not ended and (until is None or time.monotonic() < until):
@@ -250,6 +252,8 @@ def run_episode(env, agent, seed, writer=None, until=None, model_label="random")
         name = info["action"]
         history.append(name)
         action_counts[name] += 1
+        tracked_steps += int(info.get("camera_calibrated", False))
+        stalls += int(info.get("stall", False))
         right_streak = right_streak + 1 if name in right_actions else 0
         longest_right_streak = max(longest_right_streak, right_streak)
         if writer:
@@ -275,6 +279,7 @@ def run_episode(env, agent, seed, writer=None, until=None, model_label="random")
         "record_offset": time.monotonic() - writer.start if writer else None,
         "seed": seed, "return": total, "steps": len(elapsed_inference),
         "action_counts": dict(action_counts),
+        "camera_cells": info.get("camera_cells"), "camera_tracked_steps": tracked_steps, "stall_steps": stalls,
         "right_input_fraction": sum(action_counts[name] for name in right_actions) / max(1, len(elapsed_inference))
         if right_actions else None,
         "longest_right_streak": longest_right_streak if right_actions else None,

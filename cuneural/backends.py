@@ -9,6 +9,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from .exploration import ScreenExploration
 from .vision_signatures import matches
 
 
@@ -53,6 +54,7 @@ class Vision:
         from mss import MSS
 
         self.tick = tick
+        self.exploration = ScreenExploration() if settings.get("screen_exploration") else None
         self.settings = settings
         self.lost_frames = 0
         self.paid_signals = set()
@@ -190,6 +192,9 @@ class Vision:
                     self.paid_signals.clear()
                 self.paid_signals.update(name for name in self.progress_detectors if state[name])
                 self.last_state = state
+                if self.exploration:
+                    self.exploration.reset()
+                    self.exploration.observe(frame)
                 return frame, {"detected": state}
             for route in routes:
                 trigger = route["when"]
@@ -218,7 +223,18 @@ class Vision:
             self.paid_signals.update(active)
         injury = state.get("injury", False) and not self.last_state.get("injury", False)
         self.last_state = state
+        stall = calibrated = False
+        if self.exploration:
+            if state["playing"]:
+                novel, stall, calibrated = self.exploration.observe(
+                    frame, horizontal_input=bool({"a", "d"}.intersection(action.get("keys", [])))
+                )
+                progress += novel
+            else:
+                self.exploration.previous = None
         return frame, {
+            "camera_cells": len(self.exploration.visited) - 1 if self.exploration else None,
+            "camera_calibrated": calibrated, "stall": stall,
             "progress": progress, "injury": injury, "capture_lost": capture_lost,
             "death": state.get("death", False), "goal": state.get("goal", False),
             "detected": state, "death_cause": "unknown" if state.get("death") else None,

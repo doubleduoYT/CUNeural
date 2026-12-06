@@ -47,8 +47,12 @@ def main():
         ("-screen-fullscreen", "0", "-screen-width", "960", "-screen-height", "540") if wide_probe
         else ("-screen-fullscreen", "1", "-screen-width", "1024", "-screen-height", "768")
     )
-    process = subprocess.Popen([str(game), *display], cwd=game.parent)
-    os.environ["CUNEURAL_GAME_PID"] = str(process.pid)
+    def launch():
+        process = subprocess.Popen([str(game), *display], cwd=game.parent)
+        os.environ["CUNEURAL_GAME_PID"] = str(process.pid)
+        return process
+
+    process = launch()
     try:
         if mode == "calibrate-windows":
             with MSS() as desktop:
@@ -111,12 +115,16 @@ def main():
                 (out / "calibration.json").write_text(json.dumps(diagnostics, indent=2))
             return
         tutorial = Path("configs/cu-1.0.1-windows-training.json")
-        expedition = os.environ.get("SCENARIO") == "expedition"
+        scenario = os.environ.get("SCENARIO")
+        expedition = scenario in {"expedition", "exploration"}
+        exploration = scenario == "exploration"
         profile = Path("private/profile/vision.json")
         if not profile.is_file():
             if profile.parent.exists():
                 raise FileNotFoundError("Profile ZIP must contain vision.json at its root.")
             profile = Path("configs/cu-1.0.1-windows-expedition.json") if expedition else tutorial
+            if exploration:
+                profile = Path("configs/cu-1.0.1-windows-exploration.json")
 
         base = (
             sys.executable, "-m", "cuneural.cli", "{command}", "--config", str(profile),
@@ -126,23 +134,33 @@ def main():
         def cli(command, *options):
             run(*(command if item == "{command}" else item for item in base), *options)
 
-        deadline = time.monotonic() + 60
-        while True:
-            if process.poll() is not None:
-                raise RuntimeError(f"Game exited during startup (code {process.returncode}).")
-            try:
-                require_foreground(process.pid)
-            except RuntimeError:
-                if time.monotonic() >= deadline:
-                    raise
-                time.sleep(0.5)
-            else:
-                break
+        def wait_for_game():
+            deadline = time.monotonic() + 60
+            while True:
+                if process.poll() is not None:
+                    raise RuntimeError(f"Game exited during startup (code {process.returncode}).")
+                try:
+                    require_foreground(process.pid)
+                except RuntimeError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.5)
+                else:
+                    break
+
+        wait_for_game()
         cli("preflight")
         resume = ()
         if os.environ.get("RESUME_RUN"):
             resume = ("--checkpoint", "runs/resume/latest.zip")
-        if expedition:
+        if exploration:
+            cli("train", "--steps", str(steps), "--seconds", str(seconds), "--save-every", "128", *resume)
+            process.terminate()
+            process.wait(timeout=10)
+            process = launch()
+            wait_for_game()
+            cli("record", "--checkpoint", str(out / "latest.zip"), "--single-episode", "--seconds", str(duration))
+        elif expedition:
             if not resume:
                 raise ValueError("Expedition recording requires the source training run ID.")
             cli("record", *resume, "--checkpoint-profile", str(tutorial), "--single-episode", "--seconds", str(duration))

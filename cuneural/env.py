@@ -49,8 +49,8 @@ class Survivor(gym.Env):
         self.steps += 1
         weights = self.config["reward"]
         components = {"step": weights["step"]}
-        for event in ("progress", "injury", "death", "goal"):
-            components[event] = weights[event] * info.get(event, 0)
+        for event in ("progress", "injury", "death", "goal", "stall"):
+            components[event] = weights.get(event, 0) * info.get(event, 0)
         terminated = bool(info.get("death") or info.get("goal"))
         info.update(action=selected["name"], reward_components=components)
         return (
