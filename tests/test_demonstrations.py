@@ -125,3 +125,37 @@ def test_behavior_cloning_then_live_ppo_mock(tmp_path):
         assert live.num_timesteps==4 and live._n_updates>0
     finally:
         torch.set_num_threads(prev)
+
+
+def test_continuity_recovers_from_large_position_change():
+    from cuneural.demonstrations import DemoContinuity
+    gate=DemoContinuity()
+    def frame(x,t,ident=("game",42)):
+        return dict(pos_x=x,pos_y=0.,bridge_realtime=t,depth_identity=ident)
+    assert gate.advance(frame(0,0),True)==(False,None)
+    assert gate.advance(frame(1,.4),True)==(False,None)
+    assert gate.advance(frame(2,.8),True)==(False,None)
+    assert gate.advance(frame(3,1.2),True)==(True,None)
+    assert gate.advance(frame(500,1.6),True)==(False,"position_discontinuity")
+    assert gate.advance(frame(501,2.),True)==(False,None)
+    assert gate.advance(frame(502,2.4),True)==(False,None)
+    assert gate.advance(frame(503,2.8),True)==(True,None)
+
+
+def test_continuity_handles_scene_pause_and_missing_state():
+    from cuneural.demonstrations import DemoContinuity
+    gate=DemoContinuity()
+    def frame(t,ident=("game",42)):
+        return dict(pos_x=0.,pos_y=0.,bridge_realtime=t,depth_identity=ident)
+    gate.advance(frame(1.),True)
+    assert gate.advance(frame(1.4,("game",43)),True)==(False,"body_or_scene_changed")
+    assert gate.advance({},False)==(False,"capture_or_readiness")
+    assert gate.previous is None
+    assert gate.advance(frame(2.),True)==(False,None)
+    assert gate.advance(frame(9.),True)==(False,"observation_gap")
+    gate.advance(frame(9.4),True)
+    gate.advance(frame(9.8),True)
+    assert gate.advance(frame(10.2),True)==(True,None)
+    gate.reset()
+    assert gate.advance(frame(11.),True)==(False,None)
+    assert gate.advance(dict(frame(11.4),pos_x=float("nan")),True)==(False,"missing_observation")
