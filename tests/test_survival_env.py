@@ -146,3 +146,36 @@ def test_chamber_levels_are_solvable_only_by_mining():
             assert not w.left_start()
             solved = _solve_chamber(level, seed)
             assert solved.left_start() and len(solved.passed) >= 1, (level, seed)
+
+
+def test_game_backend_soft_reset_keeps_the_expedition():
+    from cuneural.survival_env import GameBackend
+
+    class Stub:
+        def __init__(self):
+            self.vision_resets = 0
+        def frame(self):
+            return "frame"
+        def reset(self, rng):
+            self.vision_resets += 1
+            return "frame0", {}
+
+    class Bridge:
+        def __init__(self, st):
+            self.st = st
+        def call(self, cmd):
+            return {"state": dict(self.st)}
+
+    class Ex:
+        released = 0
+        def release_all(self):
+            Ex.released += 1
+
+    b = GameBackend.__new__(GameBackend)
+    b.vision, b.executor, b.player_screen = Stub(), Ex(), None
+    b.bridge = Bridge({"player_found": True})
+    frame, st = b.reset(None)
+    assert frame == "frame" and st["source"] == "game" and b.vision.vision_resets == 0 and Ex.released == 1
+    b.bridge = Bridge({"player_found": False})
+    frame, _ = b.reset(None)
+    assert frame == "frame0" and b.vision.vision_resets == 1

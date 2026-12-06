@@ -52,6 +52,14 @@ class GameBackend:
         return s
 
     def reset(self, rng):
+        if self.executor is not None:
+            # Episode boundary inside a running expedition (time limit, not death): keep playing the
+            # same expedition. The template-based vision reset only recognises the start screens, so
+            # it is used for the first reset and after a death; the bridge confirms the player first.
+            self.executor.release_all()
+            state = self._state()
+            if state.get("player_found") and state.get("dead") is not True:
+                return self.vision.frame(), state
         frame, _ = self.vision.reset(rng)
         if self.executor is None:
             from .actions import WindowsSink
