@@ -63,7 +63,24 @@ Mock (any OS): `python scripts/train_survival.py --config configs/mock-survival.
 | Recurrent + mask (reduced actions) | 1/2 | 350k (seed 0) | level 1 |
 | RecurrentPPO | in progress | | |
 
-- A rerun on the 5-level curriculum with replay is in progress.
+- **Phase 1** (run 47652600159): 5-level curriculum with 25 % replay, 3 seeds per arm, time-boxed at 300 min per job. The steps reached differ by speed: about 5M for the feed-forward arms, 2.6–3.0M for the recurrent ones.
+  - Per-seed numbers are from the job logs. The left_start value is the stochastic evaluation on 8 held-out seeds at the arm's level when training stopped.
+
+| arm | seeds reaching level 5 (step) | at the end of training | final eval on all levels (finished arms) |
+| --- | --- | --- | --- |
+| random | 0/3 | – | nothing solved |
+| PPO (env refuses masked actions) | 0/3 | all 3 collapsed at level 4 (left_start 0) | only level 1 (and level 2 for seed 2) retained |
+| MaskablePPO | 1/3 (0.9M) | seed 1: level 5, left_start 1.0; seeds 0 and 2 collapsed at levels 3 and 4 | seed 1 solves levels 1–5 (left_start 1, 1, 1, 0.875, 1); seeds 0 and 2 fewer |
+| MaskablePPO + RND | 3/3 (0.9M, 2.4M, 2.9M) | level 5, left_start 0.0 / 0.5 / 0.0 (2 of 3 collapsed) | seed 1: levels 1, 2 and 4 |
+| RecurrentPPO | 2/3 (2.4M, 2.6M) | level 5 left_start 0.63 (seed 0); seed 2 just promoted; seed 1 collapsed at level 4 | time-boxed before the final eval |
+| **Recurrent + static mask** | **3/3 (1.8M, 2.2M, 1.2M)** | level 5, left_start 0.5 / 1.0 / 0.75; **no seed collapsed** | time-boxed before the final eval |
+
+- Selection, mock only:
+  - **Strongest arm across seeds:** recurrent + static mask (`recurrent_masked`). It is the only arm where every seed reached the hardest level, it got there in the fewest steps, and no seed collapsed.
+  - **Strongest single checkpoint for retention:** MaskablePPO seed 1, the only policy with a measured pass on all 5 levels.
+  - The all-level retention of the recurrent arms is still unmeasured. Phase 2 measures it.
+- Main problem found: **collapse after promotion**. 7 of 15 learned runs ended in a do-nothing policy that stays in the start chamber (cells 7.25, mined 0, stalled), even with 25 % replay, and forgot levels they had passed.
+- **Phase 2** (run 47669611472): every arm resumes on the 7-level curriculum (adds the climb-then-mine level 6 and the mixed level 7) up to 10M steps. recurrent_dynmask starts fresh and is compared at equal step counts. Each arm also records a labelled mock video.
 - Recurrent + mask: SB3-Contrib has no single algorithm for this. `cuneural/reduced.py` removes the statically masked sub-actions exactly, so RecurrentPPO only sees allowed actions.
 
 ## What is NOT done / not verified (honest list)
