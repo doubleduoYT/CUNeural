@@ -220,7 +220,10 @@ def behavior_clone(model,paths,obs_space,config,epochs=5,report=lambda **kw:None
                 valid=torch.as_tensor(a["supervise"][ix],device=model.device)
                 with torch.set_grad_enabled(training):
                     dist=model.policy.get_distribution(obs,action_masks=np.repeat(base[None,:],len(ix),axis=0))
-                    parts=dist.distribution
+                    # MaskableMultiCategoricalDistribution stores one distribution per head.
+                    parts=dist.distributions
+                    if len(parts)!=len(config.nvec):
+                        raise RuntimeError("Unexpected policy action distribution")
                     losses=torch.stack([-d.log_prob(labels[:,j]) for j,d in enumerate(parts)],dim=1)
                     if not valid.any():continue
                     if training:
