@@ -36,6 +36,7 @@ from cuneural.survival_env import SurvivalEnv  # noqa: E402
 
 ALGOS = ("random", "ppo", "maskable", "maskable_rnd", "recurrent", "recurrent_masked")
 GATE = {"left_start": 0.7, "passed_mined": 1.0}   # curriculum promotion (means over eval seeds)
+MAX_LEVEL = 5
 
 
 def make_env(config, algo, seed):
@@ -125,7 +126,7 @@ def run_arm(algo, train_seed, args, config, out, device, eval_seeds):
     if state.get("done"):
         return state
     if algo == "random":
-        levels = range(args.start_level, 5) if args.curriculum else [None]
+        levels = range(args.start_level, MAX_LEVEL + 1) if args.curriculum else [None]
         for lvl in levels:
             cfg = level_config(config, lvl) if lvl else config
             res = evaluate(None, algo, cfg, eval_seeds)
@@ -168,7 +169,7 @@ def run_arm(algo, train_seed, args, config, out, device, eval_seeds):
                f"sto={short(res['mean'])} det={short(det)}")
         if args.curriculum:
             m = res["mean"]
-            if all(m[k] >= v for k, v in GATE.items()) and state["level"] < 4:
+            if all(m[k] >= v for k, v in GATE.items()) and state["level"] < MAX_LEVEL:
                 state["level"] += 1
                 msg += f"  -> PROMOTED to level {state['level']}"
                 venv.close()
@@ -195,7 +196,7 @@ def main():
     ap.add_argument("--train-seeds", default="0,1")
     ap.add_argument("--eval-seeds", default="100,101,102,103,104,105,106,107")
     ap.add_argument("--eval-every", type=int, default=20000)
-    ap.add_argument("--curriculum", action="store_true", help="mining curriculum (chambers levels 1..4)")
+    ap.add_argument("--curriculum", action="store_true", help="mining curriculum (chambers levels 1..5)")
     ap.add_argument("--start-level", type=int, default=1)
     ap.add_argument("--replay", type=float, default=0.0, help="share of envs on earlier levels (curriculum)")
     ap.add_argument("--device", default="auto", help="auto|cpu|cuda")

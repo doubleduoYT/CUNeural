@@ -129,7 +129,7 @@ def _solve_chamber(level, seed):
     for _ in range(80):
         if w.left_start():
             break
-        if level >= 3 or w.cfg.level >= 3 and w.grid[w.py + 1, w.px] == DIRT:
+        if level == 4 or w.grid[w.py + 1, w.px] == DIRT:
             w.step(act(aim=(0, cell), mouse="left_hold", hold=2))
         w.step(act(aim=(cell, 0), mouse="left_hold", hold=2))
         w.step(act("right", hold=1))
@@ -137,7 +137,7 @@ def _solve_chamber(level, seed):
 
 
 def test_chamber_levels_are_solvable_only_by_mining():
-    for level in (1, 2, 3):
+    for level in (1, 2, 3, 4):
         for seed in range(5):
             w = TileWorld(TileWorldConfig(scenario="chambers", level=level))
             w.reset(np.random.default_rng(seed))
