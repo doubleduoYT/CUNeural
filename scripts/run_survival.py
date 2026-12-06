@@ -114,8 +114,8 @@ def load_config(path: Path) -> dict:
 def make_model(algo, env, device, seed, resume):
     from sb3_contrib import MaskablePPO, RecurrentPPO
     from stable_baselines3 import PPO
-    cls = {"ppo": PPO, "maskable": MaskablePPO, "recurrent": RecurrentPPO}[algo]
-    policy = "CnnLstmPolicy" if algo == "recurrent" else "CnnPolicy"
+    cls = {"ppo": PPO, "maskable": MaskablePPO, "recurrent": RecurrentPPO, "recurrent_masked": RecurrentPPO}[algo]
+    policy = "CnnLstmPolicy" if algo.startswith("recurrent") else "CnnPolicy"
     if resume and Path(resume).is_file():
         return cls.load(resume, env=env, device=device)
     return cls(policy, env, n_steps=256, batch_size=64, learning_rate=2.5e-4, ent_coef=0.01,
@@ -126,7 +126,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default="configs/mock-survival.json")
     ap.add_argument("--mode", choices=("train", "play"), default="train")
-    ap.add_argument("--algo", choices=("ppo", "maskable", "recurrent"), default="maskable")
+    ap.add_argument("--algo", choices=("ppo", "maskable", "recurrent", "recurrent_masked"), default="maskable")
     ap.add_argument("--model", default="", help="checkpoint to resume (train) or run (play)")
     ap.add_argument("--device", default="auto")
     ap.add_argument("--steps", type=int, default=10000)
@@ -159,6 +159,9 @@ def main():
             from cuneural.bridge import BridgeClient
             BridgeClient(port=cfg.get("bridge_port", 47800), timeout=10).wait(timeout=120, poll=2, cmd="alive")
         env = SurvivalEnv(cfg, Path(args.config).parent)
+        if args.algo == "recurrent_masked":   # exact static masking for the recurrent policy
+            from cuneural.reduced import ReducedActions
+            env = ReducedActions(env)
         emit(event="start", mode=args.mode, algo=args.algo, device=device, backend=cfg["backend"],
              source="mock" if cfg["backend"] == "tileworld" else "game")
         model = make_model(args.algo, env, device, args.seed, args.model)
@@ -195,7 +198,7 @@ def main():
             while steps < args.steps and ctl.check() and not (args.seconds and time.monotonic() - t0 > args.seconds):
                 if args.algo == "maskable":
                     action, _ = model.predict(obs, deterministic=args.deterministic, action_masks=env.action_masks())
-                elif args.algo == "recurrent":
+                elif args.algo.startswith("recurrent"):
                     action, lstm = model.predict(obs, state=lstm, episode_start=start, deterministic=args.deterministic)
                     start = np.zeros((1,), dtype=bool)
                 else:
@@ -204,7 +207,7 @@ def main():
                 steps += 1
                 if args.record:
                     import cv2
-                    f = env.frame
+                    f = env.unwrapped.frame
                     if writer is None:
                         Path(args.record).parent.mkdir(parents=True, exist_ok=True)
                         writer = cv2.VideoWriter(args.record, cv2.VideoWriter_fourcc(*"mp4v"), 6.0, (f.shape[1], f.shape[0]))

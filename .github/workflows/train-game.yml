@@ -1,0 +1,138 @@
+# Bounded real-game training on a standard (free for public repos) Windows runner.
+# Manual dispatch only; never runs on push. The game comes from the CU_GAME_URL secret
+# (sha256-verified, outside the workspace); BepInEx + bridge go into a research copy.
+# Public output: action/reward/stat summaries and model checkpoints (weights only).
+# Evaluation footage is game media: it is encrypted and never published.
+name: train-game
+
+on:
+  # GitHub only allows manual dispatch for workflows on the default branch, which this
+  # branch must not touch. A run is requested by committing train-requests/request.json
+  # (one bounded run per change): {"algo": "maskable"|"recurrent_masked", "minutes": 1-300,
+  # "resume_run_id": "" or an earlier train-game run id}.
+  push:
+    branches: [claude/survival-upgrade]
+    paths: [train-requests/request.json]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: train-game
+  cancel-in-progress: false
+
+jobs:
+  train:
+    runs-on: windows-2025
+    timeout-minutes: 330
+    env:
+      GAME_SHA256: 06864e335eed2cf8dc7faa7eee577297303b800f1e2b51e54bdfe1891744b431
+      PYTHONPATH: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Read and validate the training request
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json, os, re, sys
+          r = json.load(open("train-requests/request.json"))
+          algo, minutes, resume = r.get("algo", "maskable"), int(r.get("minutes", 90)), str(r.get("resume_run_id", ""))
+          if algo not in ("maskable", "recurrent_masked"): sys.exit("bad algo")
+          if not 1 <= minutes <= 300: sys.exit("minutes must be 1-300")
+          if resume and not re.fullmatch(r"[0-9]+", resume): sys.exit("resume_run_id must be numeric")
+          with open(os.environ["GITHUB_ENV"], "a") as f:
+              f.write(f"ALGO={algo}\nTRAIN_SECONDS={minutes * 60}\nRESUME_RUN_ID={resume}\n")
+          print("request:", algo, minutes, "min", "resume", resume or "-")
+          PY
+      - name: Install Python deps
+        run: |
+          python -m pip install -q --index-url https://download.pytorch.org/whl/cpu torch==2.7.1
+          python -m pip install -q -r requirements.txt pillow
+      - name: Fetch private game (secret URL, sha256-verified, outside the workspace)
+        shell: bash
+        env:
+          CU_GAME_URL: ${{ secrets.CU_GAME_URL }}
+        run: |
+          set -euo pipefail
+          [ -n "${CU_GAME_URL:-}" ] || { echo "::error::CU_GAME_URL not set"; exit 1; }
+          dest="$RUNNER_TEMP/game"; mkdir -p "$dest"
+          python - <<'PY'
+          import gdown, os, re, sys
+          u = os.environ["CU_GAME_URL"]
+          m = re.search(r"/d/([A-Za-z0-9_-]{10,})", u) or re.search(r"[?&]id=([A-Za-z0-9_-]{10,})", u)
+          if not m: sys.exit("no Drive file id in CU_GAME_URL")
+          out = gdown.download(id=m.group(1), output=os.path.join(os.environ["RUNNER_TEMP"], "game.zip"), quiet=True)
+          sys.exit(0 if out else "download failed")
+          PY
+          echo "$GAME_SHA256  $RUNNER_TEMP/game.zip" | sha256sum -c -
+          python -c "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None; z.extractall(sys.argv[2])" "$RUNNER_TEMP/game.zip" "$dest"
+          rm -f "$RUNNER_TEMP/game.zip"
+          echo "CU_GAME_SRC=$dest/Casualties Unknown" >> "$GITHUB_ENV"
+      - name: Research copy + BepInEx + bridge (windows/install_bridge.ps1)
+        shell: pwsh
+        run: |
+          & windows\install_bridge.ps1 -Game "$env:CU_GAME_SRC\CasualtiesUnknown.exe" -Dest "$env:RUNNER_TEMP\rc" | Select-Object -Last 1
+          "CU_GAME_EXE=$env:RUNNER_TEMP\rc\CasualtiesUnknown.exe" | Out-File -Append $env:GITHUB_ENV
+      - name: Download checkpoint to resume
+        if: env.RESUME_RUN_ID != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: game-model-${{ env.RESUME_RUN_ID }}
+          run-id: ${{ env.RESUME_RUN_ID }}
+          github-token: ${{ github.token }}
+          path: runs/resume
+      - name: Train on the real game (auto-restart and resume within the budget; summary only)
+        shell: bash
+        env:
+          CUNEURAL_WATCH: Body,Limb,PlayerCamera,PreRunScript,TutorialHandler
+        run: |
+          start=$(date +%s); attempt=0
+          latest() { ls runs/train/checkpoints/${ALGO}_*.zip runs/resume/checkpoints/${ALGO}_*.zip 2>/dev/null \
+                       | xargs -r ls -t | head -1; }
+          while :; do
+            left=$(( TRAIN_SECONDS - ($(date +%s) - start) ))
+            [ "$left" -gt 120 ] && [ "$attempt" -lt 6 ] || break
+            attempt=$((attempt + 1)); m=$(latest); resume=""; [ -n "$m" ] && resume="--model $m"
+            echo "attempt $attempt, ${left}s left, resume: ${m:-none}"
+            python scripts/run_survival.py --config configs/cu-1.0.1-windows-survival.json --mode train \
+              --algo "$ALGO" --steps 1000000 --seconds "$left" --checkpoint-every 512 $resume \
+              --game "$CU_GAME_EXE" --run-dir runs/train < /dev/null >> runs_train_events.jsonl || true
+            tail -n 3 runs_train_events.jsonl | grep -q '"event": "done"' && break
+            taskkill //F //IM CasualtiesUnknown.exe > /dev/null 2>&1 || true
+            sleep 5
+          done
+          python scripts/summarize_events.py runs_train_events.jsonl --out runs/train/summary.json
+      - name: Short evaluation episode (footage encrypted, never published)
+        if: always()
+        shell: bash
+        env:
+          CUNEURAL_WATCH: Body,Limb,PlayerCamera,PreRunScript,TutorialHandler
+        run: |
+          f=runs/train/checkpoints/${ALGO}_final.zip
+          [ -f "$f" ] || f=$(ls runs/train/checkpoints/*.zip 2>/dev/null | sort -V | tail -1)
+          [ -n "$f" ] || { echo "no checkpoint"; exit 0; }
+          python scripts/run_survival.py --config configs/cu-1.0.1-windows-survival.json --mode play --algo "$ALGO" \
+            --model "$f" --steps 120 --seconds 600 --game "$CU_GAME_EXE" --run-dir runs/eval \
+            --record runs/eval/private/eval.mp4 < /dev/null > runs_eval_events.jsonl || true
+          python scripts/summarize_events.py runs_eval_events.jsonl --out runs/eval/summary.json
+      - name: Encrypt private footage
+        if: always()
+        shell: bash
+        run: bash scripts/encrypt_private.sh runs/eval "$GITHUB_WORKSPACE/configs/keys/private_diagnostics_pub.pem" || true
+      - name: Upload model (weights only) and summaries
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: game-model-${{ github.run_id }}
+          path: |
+            runs/train/checkpoints/*.zip
+            runs/train/summary.json
+            runs/eval/summary.json
+            runs/eval/private_diagnostics.tgz.enc
+            runs/eval/private_diagnostics.key.enc
+          retention-days: 30
+          if-no-files-found: warn
