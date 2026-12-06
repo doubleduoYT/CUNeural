@@ -195,7 +195,7 @@ def main():
     import ctypes
     import numpy as np
     import torch
-    from cuneural.bridge import BridgeClient
+    from cuneural.bridge import BridgeClient, BridgeError
     from cuneural.survival_env import SurvivalEnv
     from cuneural.depth_frontier import DepthFrontier
     from cuneural.terrain_memory import TerrainMemory, material_map, local_mining_candidates
@@ -211,6 +211,7 @@ def main():
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--virtual-focus", action="store_true", help="Opt in to game-input-local focus emulation; real focus measurement unchanged")
+    parser.add_argument("--demo-interval",type=float,default=.30,help="Manual recording delay between captures, .12 to 1.0 seconds")
     parser.add_argument("--record-demo",action="store_true",help="Capture focused manual gameplay only; no virtual input")
     parser.add_argument("--imitate-demo",action="append",default=[],metavar="DIRECTORY",help="Offline behavior cloning from private demonstration folders")
     parser.add_argument("--bc-epochs",type=int,default=5,choices=range(1,21))
@@ -229,6 +230,8 @@ def main():
     parser.add_argument("--navigation-first", type=int, default=0, help="Depth mode: limit UI actions during the first N cumulative steps; 0 keeps all actions available.")
     parser.add_argument("--keep-checkpoints", type=int, default=3, choices=(2,3,5,10))
     args = parser.parse_args()
+    if not .12 <= args.demo_interval <= 1.0:
+        parser.error("--demo-interval must be .12 to 1.0 seconds")
     if args.record_demo or args.imitate_demo:
         if (args.record_demo and args.imitate_demo) or args.train or (args.record_demo and args.model):
             parser.error("Record, offline imitation and live PPO are separate modes")
@@ -738,6 +741,7 @@ def main():
             writer=DemoWriter(dest,profile,env.action_cfg,env.observation_space)
             total=skipped=0
             segments=0
+            failures=0
             continuity=DemoContinuity()
             recording=False
             before=None
@@ -756,86 +760,107 @@ def main():
                 water=WaterSafety(args.water_signal)
                 navigator=Navigator()
             start=time.monotonic()
-            emit(event="demo_recording",path=str(dest),seconds=args.seconds)
+            emit(event="demo_recording",path=str(dest),seconds=args.seconds,interval=args.demo_interval)
             try:
                 while not stopped() and time.monotonic()-start<args.seconds and total<args.steps:
                     if proc.poll() is not None:raise GameExited("Game process closed during manual recording")
-                    head=bridge.call("ping")
-                    if head.get("focused") is not True or not isinstance(head.get("timeScale"),(int,float)) or head["timeScale"]<=0:
-                        if recording:
-                            bridge.call("demo_stop")
-                            recording=False
-                            continuity.reset()
+                    try:
+                        head=bridge.call("ping")
+                        if head.get("focused") is not True or not isinstance(head.get("timeScale"),(int,float)) or head["timeScale"]<=0:
+                            if recording:
+                                bridge.call("demo_stop")
+                                recording=False
+                                continuity.reset()
+                                clear_demo_context()
+                                writer.flush()
+                                emit(event="demo_paused",reason="game unfocused or paused",samples=total)
+                            failures=0
+                            time.sleep(.25)
+                            continue
+                        if not recording:
+                            bridge.call("demo_start")
+                            recording=True
+                            emit(event="demo_active",message="Play normally; no virtual controls are sent")
+                        time.sleep(args.demo_interval)
+                        image,cap=ch.call("capture")
+                        after,head=state(allow_unavailable=True)
+                        failures=0
+                        if "demo_input" not in after:
+                            raise RuntimeError("Manual telemetry missing; install the updated bridge")
+                        good=(readiness(head) is None and after["demo_input"].get("invalid_frames")==0 and
+                              cap.get("focused") is True and head.get("focused") is True and
+                              cap.get("body_id")==after.get("body_id") and
+                              isinstance(head.get("frame"),int) and
+                              0<=head["frame"]-cap["frame"]<=120 and cap["frame"]>last_frame)
+                        last_frame=cap["frame"]
+                        ready,boundary=continuity.advance(after,good)
+                        if boundary:
+                            if before is not None:
+                                segments+=1
+                                skipped+=1
+                                writer.flush()
+                                emit(event="demo_segment_reset",reason=boundary,samples=total,segments=segments)
                             clear_demo_context()
-                            writer.flush()
-                            emit(event="demo_paused",reason="game unfocused or paused",samples=total)
-                        time.sleep(.25)
-                        continue
-                    if not recording:
-                        bridge.call("demo_start")
-                        recording=True
-                        emit(event="demo_active",message="Play normally; no virtual controls are sent")
-                    time.sleep(.12)
-                    image,cap=ch.call("capture")
-                    after,head=state(allow_unavailable=True)
-                    if "demo_input" not in after:
-                        raise RuntimeError("Manual telemetry missing; install the updated bridge")
-                    good=(readiness(head) is None and after["demo_input"].get("invalid_frames")==0 and
-                          cap.get("focused") is True and head.get("focused") is True and
-                          cap.get("body_id")==after.get("body_id") and
-                          isinstance(head.get("frame"),int) and
-                          0<=head["frame"]-cap["frame"]<=120 and cap["frame"]>last_frame)
-                    last_frame=cap["frame"]
-                    ready,boundary=continuity.advance(after,good)
-                    if boundary:
-                        if before is not None:
-                            segments+=1
-                            skipped+=1
-                            writer.flush()
-                            emit(event="demo_segment_reset",reason=boundary,samples=total,segments=segments)
-                        clear_demo_context()
-                    if not good or continuity.previous is None:
-                        time.sleep(.15)
-                        continue
-                    label=None
-                    if ready and before is not None and before_good and obs is not None:
-                        elapsed=after["bridge_realtime"]-before["bridge_realtime"]
-                        label=label_interval(before,after,env.action_cfg,cfg["tick_seconds"],elapsed)
-                        if label is not None:
-                            action,supervise=label
-                            writer.add(obs,action,supervise)
-                            total+=1
-                            d=decode(action,env.action_cfg)
-                            telemetry=after["demo_input"]
-                            evidence={"mouse_reads":sum(telemetry["held"][k]+telemetry["down"][k] for k in ("mouse0","mouse1")),
-                                      "cursor_reads":int(telemetry.get("pointer_world") is not None)}
-                            removed=mining_evidence(before,after,d,evidence)
-                            after["terrain_removed_delta"]=removed
-                            terrain_memory.update(before,after,d,evidence)
-                            stamina.feedback(before,after,d,removed,terrain_memory.trap is not None)
-                            water.feedback(before,after,d,elapsed)
-                            navigator.feedback(before,after,d,removed)
-                            if total%20==0:emit(event="demo_progress",samples=total,discarded=skipped)
-                        else:
-                            skipped+=1
+                        if not good or continuity.previous is None:
+                            time.sleep(.15)
+                            continue
+                        label=None
+                        if ready and before is not None and before_good and obs is not None:
+                            elapsed=after["bridge_realtime"]-before["bridge_realtime"]
+                            label=label_interval(before,after,env.action_cfg,cfg["tick_seconds"],elapsed)
+                            if label is not None:
+                                action,supervise=label
+                                writer.add(obs,action,supervise)
+                                total+=1
+                                d=decode(action,env.action_cfg)
+                                telemetry=after["demo_input"]
+                                evidence={"mouse_reads":sum(telemetry["held"][k]+telemetry["down"][k] for k in ("mouse0","mouse1")),
+                                          "cursor_reads":int(telemetry.get("pointer_world") is not None)}
+                                removed=mining_evidence(before,after,d,evidence)
+                                after["terrain_removed_delta"]=removed
+                                terrain_memory.update(before,after,d,evidence)
+                                stamina.feedback(before,after,d,removed,terrain_memory.trap is not None)
+                                water.feedback(before,after,d,elapsed)
+                                navigator.feedback(before,after,d,removed)
+                                if total%20==0:emit(event="demo_progress",samples=total,discarded=skipped,
+                                    capture_ms=cap.get("capture_ms"),capture_size=cap.get("capture_size"),capture_mode=cap.get("capture_mode"))
+                            else:
+                                skipped+=1
+                                stamina.observe(after)
+                                water.feedback(before,after,None,elapsed)
+                        if label is None:
                             stamina.observe(after)
-                            water.feedback(before,after,None,elapsed)
-                    if label is None:
-                        stamina.observe(after)
-                        water.observe(after)
-                    if origin is None:origin=(after["pos_x"],after["pos_y"])
-                    latest.clear();latest.update(after)
-                    navigator.observe(after)
-                    navigator.plan(after,env.action_cfg,terrain_memory,water,stamina)
-                    if not good:
-                        env.frames.clear()
-                        obs=None
-                    else:
-                        if not env.frames:
-                            for _ in range(env.frames.maxlen):obs=env._observe(image)
+                            water.observe(after)
+                        if origin is None:origin=(after["pos_x"],after["pos_y"])
+                        latest.clear();latest.update(after)
+                        navigator.observe(after)
+                        navigator.plan(after,env.action_cfg,terrain_memory,water,stamina)
+                        if not good:
+                            env.frames.clear()
+                            obs=None
                         else:
-                            obs=env._observe(image)
-                    before=after;before_good=good
+                            if not env.frames:
+                                for _ in range(env.frames.maxlen):obs=env._observe(image)
+                            else:
+                                obs=env._observe(image)
+                        before=after;before_good=good
+                    except BridgeError as exc:
+                        # A destructive get_state interval may have been consumed.
+                        # Never reuse its previous image/action or retry that label.
+                        bridge.close()
+                        recording=False
+                        continuity.reset()
+                        clear_demo_context()
+                        writer.flush()
+                        if proc.poll() is not None:
+                            raise GameExited("Game closed during manual recording.") from exc
+                        failures+=1
+                        if failures>5:
+                            emit(event="demo_connection_ended",reason=str(exc),samples=total)
+                            break
+                        emit(event="demo_reconnecting",attempt=failures,samples=total,error=str(exc))
+                        time.sleep(min(2.,.4*failures))
+
             finally:
                 try:bridge.call("demo_stop")
                 except Exception:pass
