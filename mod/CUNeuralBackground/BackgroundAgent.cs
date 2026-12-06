@@ -304,6 +304,8 @@ namespace CUNeural.Background
                 lastActiveFrame = -1;
                 busy = true; StartCoroutine(Capture(seqId)); return;
             }
+            // Manual demonstration sessions are capture-only, even if a command file is supplied.
+            if (Environment.GetEnvironmentVariable("CUNEURAL_DEMO") == "1") return;
             int k, b, ms, j = 0, u = 0, aim = 0;
             float x, y;
             bool dragging = p.Length == 12 && p[1] == "drag";
