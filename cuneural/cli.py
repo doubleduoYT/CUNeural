@@ -1,6 +1,8 @@
 import argparse
 import hashlib
 import json
+import os
+import tempfile
 import time
 from collections import Counter, deque
 from functools import partial
@@ -32,15 +34,31 @@ def fingerprint(config, base):
     return digest.hexdigest()
 
 
-def make_env(config, base):
-    return Monitor(Survivor(config, base))
+def make_env(config, base, stop_on_capture_loss=False):
+    return Monitor(Survivor(config, base, stop_on_capture_loss))
+
+
+def save_latest(agent, folder, metadata):
+    # The previous checkpoint stays readable during an interrupted ZIP write.
+    manifest = folder / "latest.json"
+    if manifest.exists() and json.loads(manifest.read_text()) != metadata:
+        raise ValueError("Output folder contains a different checkpoint profile.")
+    if not manifest.exists():
+        write_json(manifest, metadata)
+    with tempfile.TemporaryDirectory(dir=folder) as temp:
+        checkpoint = Path(temp) / "latest.zip"
+        agent.save(checkpoint)
+        os.replace(checkpoint, folder / "latest.zip")
+
 
 
 class Telemetry(BaseCallback):
-    def __init__(self, path, seconds):
+    def __init__(self, path, seconds, stop_on_capture_loss=False):
         super().__init__()
         self.path = path
         self.seconds = seconds
+        self.stop_on_capture_loss = stop_on_capture_loss
+        self.capture_lost = False
         self.returns = deque(maxlen=30)
         self.lengths = deque(maxlen=30)
         self.starts = 0
@@ -81,7 +99,10 @@ class Telemetry(BaseCallback):
             print(json.dumps(data), flush=True)
             with self.path.open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps(data) + "\n")
-        return not self.seconds or elapsed < self.seconds
+        self.capture_lost = self.stop_on_capture_loss and any(
+            info.get("capture_lost") for info in self.locals["infos"]
+        )
+        return not self.capture_lost and (not self.seconds or elapsed < self.seconds)
 
 
 ALGORITHMS = {
@@ -101,7 +122,7 @@ def train(args, config, base, metadata):
         policy_settings["lstm_hidden_size"] = hidden_size
     if config["backend"] == "vision" and count != 1:
         raise ValueError("Vision uses one dedicated display per process.")
-    env = DummyVecEnv([partial(make_env, config, base) for _ in range(count)])
+    env = DummyVecEnv([partial(make_env, config, base, args.rolling) for _ in range(count)])
     validation = None
     try:
         if args.checkpoint:
@@ -125,7 +146,19 @@ def train(args, config, base, metadata):
                 return result
 
         periodic = ProfileCheckpoint(max(1, args.save_every // count), str(args.out), name_prefix="checkpoint")
-        callbacks = [periodic]
+        class RollingCheckpoint(BaseCallback):
+            def _on_training_start(self):
+                self.last_save = self.num_timesteps
+
+            def _on_rollout_start(self):
+                if self.model._n_updates and self.num_timesteps - self.last_save >= args.save_every:
+                    save_latest(self.model, args.out, metadata)
+                    self.last_save = self.num_timesteps
+
+            def _on_step(self):
+                return True
+
+        callbacks = [RollingCheckpoint() if args.rolling else periodic]
         if config["backend"] == "mock":
             validation = DummyVecEnv([partial(make_env, config, base)])
             validation.seed(config["seed"] + 1_000_000)
@@ -140,19 +173,22 @@ def train(args, config, base, metadata):
                 validation, eval_freq=periodic.save_freq, n_eval_episodes=10,
                 best_model_save_path=str(best), log_path=str(best), deterministic=False,
             ))
-        callbacks.append(Telemetry(args.out / "training.jsonl", args.seconds))
+        telemetry = Telemetry(args.out / "training.jsonl", args.seconds, args.rolling)
+        callbacks.append(telemetry)
+        start_updates = agent._n_updates
         agent.learn(
             total_timesteps=args.steps, reset_num_timesteps=not bool(args.checkpoint),
             callback=callbacks,
         )
         if not agent._n_updates:
             raise RuntimeError("No PPO optimizer update completed. Increase the time budget.")
-        agent.save(args.out / "latest")
-        write_json(args.out / "latest.json", metadata)
+        if not args.rolling or agent._n_updates > start_updates:
+            save_latest(agent, args.out, metadata)
         losses = {key: float(value) for key, value in agent.logger.name_to_value.items() if key.startswith("train/")}
         write_json(args.out / "training_summary.json", {
             **metadata, "steps": agent.num_timesteps,
             "completed_optimizer_epochs": agent._n_updates, "last_train_metrics": losses,
+            "updated": agent._n_updates > start_updates, "capture_lost": telemetry.capture_lost,
         })
     finally:
         if validation is not None:
@@ -367,6 +403,7 @@ def main():
     parser.add_argument("--seconds", type=float, default=0)
     parser.add_argument("--episodes", type=int, default=10)
     parser.add_argument("--save-every", type=int, default=1024)
+    parser.add_argument("--rolling", action="store_true", help="Maintain one checkpoint and end the training session on capture loss.")
     parser.add_argument("--single-episode", action="store_true", help="End a recording at the first episode boundary.")
     parser.add_argument("--checkpoint", type=Path)
     parser.add_argument("--checkpoint-profile", type=Path, help="Identity of the source profile for a cross-scenario recording.")
@@ -374,6 +411,8 @@ def main():
     args = parser.parse_args()
     if min(args.steps, args.threads, args.episodes, args.save_every) < 1 or args.seconds < 0:
         parser.error("Invalid limits.")
+    if args.rolling and args.command != "train":
+        parser.error("--rolling is available for train only.")
     if args.previous and args.command != "evaluate":
         parser.error("--previous is available for evaluate only.")
     if args.checkpoint_profile and (args.command != "record" or not args.checkpoint):

@@ -11,8 +11,10 @@ from .backends import Mock, Vision
 class Survivor(gym.Env):
     metadata = {"render_modes": ["rgb_array"]}
 
-    def __init__(self, config, base=Path(".")):
+    def __init__(self, config, base=Path("."), stop_on_capture_loss=False):
         self.config = config
+        self.stop_on_capture_loss = stop_on_capture_loss
+        self.capture_lost = False
         self.actions = config["actions"]
         self.action_space = gym.spaces.Discrete(len(self.actions))
         size = config["frame_size"]
@@ -36,6 +38,9 @@ class Survivor(gym.Env):
 
     def reset(self, *, seed=None, options=None):
         super().reset(seed=seed)
+        if self.stop_on_capture_loss and self.capture_lost:
+            # SB3 resets a truncated environment before invoking its stop callback.
+            return np.stack(self.frames), {"capture_lost": True}
         self.steps = 0
         self.frames.clear()
         frame, info = self.backend.reset(self.np_random)
@@ -46,6 +51,7 @@ class Survivor(gym.Env):
     def step(self, action):
         selected = self.actions[int(action)]
         frame, info = self.backend.step(selected)
+        self.capture_lost = bool(info.get("capture_lost"))
         self.steps += 1
         weights = self.config["reward"]
         components = {"step": weights["step"]}
