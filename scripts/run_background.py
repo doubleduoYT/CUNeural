@@ -377,7 +377,7 @@ def main():
             def __init__(self, *a, **kw):
                 super().__init__(*a, **kw)
                 n, h, w = self.observation_space.shape
-                self.observation_space = spaces.Box(0, 255, (n+2,h,w), dtype=np.uint8)
+                self.observation_space = spaces.Box(0, 255, (n+3,h,w), dtype=np.uint8)
             def _observe(self, frame):
                 import cv2
                 pixels = super()._observe(frame)
@@ -385,6 +385,7 @@ def main():
                 # Local spatial occupancy and observed mining effort, NOT known hardness.
                 occ = np.full((9,9), 127, dtype=np.uint8)
                 effort = np.full((9,9), 127, dtype=np.uint8)
+                material = np.full((9,9), 127, dtype=np.uint8)
                 grid = material_map(latest)
                 center = (latest.get("terrain") or {}).get("player_block")
                 if center:
@@ -393,10 +394,11 @@ def main():
                             mat = grid.get((center[0]+col-4,center[1]+4-row))
                             if mat is None: continue
                             occ[row,col] = 0 if mat==0 else 255
+                            material[row,col] = 0 if mat==0 else 1+(mat*53)%254
                             if mat==0: effort[row,col]=0
                             elif mat in terrain_memory.effort:
                                 effort[row,col]=min(255, 16+int(32*np.log1p(terrain_memory.effort[mat])))
-                extra=np.stack([cv2.resize(a,(size,size),interpolation=cv2.INTER_NEAREST) for a in (occ,effort)])
+                extra=np.stack([cv2.resize(a,(size,size),interpolation=cv2.INTER_NEAREST) for a in (occ,material,effort)])
                 return np.concatenate((pixels,extra),axis=0)
             def step(self, action):
                 obs, reward, term, trunc, info = super().step(action)
@@ -449,6 +451,8 @@ def main():
             if not args.all_actions and d.move != "none" and (result.get("key_reads", 0) + result.get("axis_reads", 0)) <= 0:
                 raise RuntimeError("Virtual movement not read by game; refusing invalid training transition")
             if args.depth_survival:
+                if not after.get("depth_identity") or after["depth_identity"] != prior.get("depth_identity"):
+                    raise RuntimeError("Body or scene changed; start a fresh session rather than crossing episodes.")
                 latest.clear(); latest.update(after)
                 shaping["depth"] = frontier.update(after)
                 shaping["escape"], details = terrain_memory.update(prior, after, d, result)
