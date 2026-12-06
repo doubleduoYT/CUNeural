@@ -108,7 +108,9 @@ def test_behavior_cloning_then_live_ppo_mock(tmp_path):
         reports=[]
         behavior_clone(model,load_chunks(writer.root,"profile",c,s),s,c,epochs=2,
                        report=lambda **kw:reports.append(kw))
-        assert len(reports)==2 and reports[-1]["validation"]["labels"]>0
+        assert reports[0]["event"]=="imitation_dataset"
+        assert len(reports)==3 and reports[-1]["validation"]["labels"]>0
+        assert len(reports[-1]["validation"]["head_accuracy"])==7
         assert not torch.equal(before,model.policy.action_net.weight.detach())
         path=tmp_path/"cloned.zip";model.save(path)
         class LiveMock(gym.Env):
