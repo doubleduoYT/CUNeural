@@ -117,3 +117,48 @@ class TerrainMemory:
                         "observed_effort":dict(self.effort),
                         "effort_samples":{k:len(v) for k,v in self.effort_samples.items()},
                         "stalled_attempts":self.stalled,"local_oscillation":local}
+
+
+def local_mining_candidates(state, cfg, effort=None, sample_counts=None, trapped=False):
+    """Candidate local aim indices, not an exact raycast or a guaranteed hit.
+
+    The calibrated relative aim is expressed in world units; rounding onto
+    the observed player-block grid is approximate. Unknown material is kept
+    available for exploration. Return an empty list if guidance is unavailable,
+    so callers can retain the ordinary local action mask.
+    """
+    grid = material_map(state)
+    center = (state.get("terrain") or {}).get("player_block")
+    if not grid or not center or len(center) != 2:
+        return []
+    effort = effort or {}
+    sample_counts = sample_counts or {}
+    n = cfg.aim_grid
+    half = n // 2
+    if half == 0:
+        return []
+    sx = cfg.aim_span * 1024 / 7.75 / half
+    sy = (cfg.aim_span_y if cfg.aim_span_y is not None else cfg.aim_span) * 768 / 7.75 / half
+    candidates = []
+    for row in range(n):
+        for col in range(n):
+            x, y = (col-half)*sx, (half-row)*sy
+            ox, oy = round(x), round(y)
+            mat = grid.get((center[0]+ox,center[1]+oy))
+            if mat is None or mat == 0 or math.hypot(x,y)<1.5:
+                continue
+            # Outside traps, favor reachable floor and side tiles; in a trap
+            # also allow overhead excavation. Movement and jump remain free.
+            if not trapped and oy > 1:
+                continue
+            known = sample_counts.get(mat,0)>=3 and mat in effort
+            candidates.append((1+row*n+col, mat, known))
+    if not candidates:
+        return []
+    known = [effort[m] for _,m,k in candidates if k]
+    if len(known)>=2:
+        best = min(known)
+        affordable = [(i,m,k) for i,m,k in candidates if not k or effort[m]<=max(3,best*3)]
+        if len(affordable)>=2:
+            candidates = affordable
+    return sorted(i for i,_,_ in candidates)
