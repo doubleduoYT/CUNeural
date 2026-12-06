@@ -39,11 +39,17 @@ Mock (any OS): `python scripts/train_survival.py --config configs/mock-survival.
 - Mining control verified, and so is the block-removal counter.
 - Open-floor jump verified: holding space ≥0.4 s worked 18/18 over 6 runs.
 - Block damage persistence: partial evidence.
-- Wall climb / wall jump: **not verified**.
+- Wall climb / wall jump: **not verified**. The probe found no natural wall ≥7 blocks tall with headroom (caves are 4–6 blocks high), so it now digs its own shaft and compares plain jumps against climb and kick attempts inside it.
 
 **Actual game, PPO** (early policy, no learned skill claimed)
 - Run 47628277671: MaskablePPO, 3,300 steps in 120 min. Each episode ended in a crashing template reset, fixed by the soft reset (094e44a).
 - Training resumes in `train-game` runs requested through `train-requests/request.json`.
+- Run 47650229678: MaskablePPO, 4,420 steps in 120 min (0.62 steps/s). The soft reset removed the crash: 7 full 600-step episodes.
+  - Finding 1: the run did **not** resume. The artifact unpacks under `runs/resume/train/checkpoints/` and the loop searched elsewhere. All earlier "resumed" game runs also started fresh. Fixed in 1668f6e.
+  - Finding 2 (reward hacking): almost every episode hit the 30-block mining cap while visiting only 1–2 exploration cells. The policy farmed mining in place inside the pod area and did not escape. Fixed with `mining_per_cell: 3`: at most 3 paid blocks per exploration cell, so only digging that goes somewhere keeps paying (test `test_mining_per_cell_cap_stops_farming_in_place`).
+  - The 120-step evaluation reached 9 cells, but that is one short episode and not a skill claim.
+  - Launcher self-test with the **trained model on the real game** passed: 20 steps shown in the GUI, then the emergency stop killed both the child process and the game.
+- Run 47662951255: 3 Windows runners in parallel, 270 min each. MaskablePPO resumed from 47650229678; recurrent_dynmask and recurrent_masked start fresh. Both fixes are in.
 
 **Mock tile world, mining curriculum** (`scripts/compare_report.py`)
 - Setup: 400k steps, stochastic evaluation on 8 held-out seeds, gate left_start≥0.7 and passed_mined≥1.
