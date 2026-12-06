@@ -55,12 +55,13 @@
     "mining_cap": 30,
     "mining_per_cell": 3,
     "weights": {
+      "novelty": 0.4,
       "mining": 0.3,
       "fall": -0.5,
       "vitals": 0.05
     },
     "fall_drop": 8.0,
-    "vitals_step_cap": 20.0,
+    "vitals_step_cap": 2.0,
     "teleport": "reanchor"
   }
 }

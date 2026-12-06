@@ -1,6 +1,19 @@
-{"minutes": 270,
- "jobs": [{"algo": "maskable", "resume_run_id": "47650229678", "resume_artifact": "game-model-47650229678"},
-          {"algo": "recurrent_dynmask", "resume_run_id": ""},
-          {"algo": "recurrent_masked", "resume_run_id": ""}],
- "attempt": 5,
- "note": "re-queued after fixing checkpoint lookup in the resumed artifact (earlier 'resumed' runs started fresh) and adding a per-cell mining cap (the agent farmed the 30-block cap in place). Three Windows runners: MaskablePPO resumed; recurrent+dynamic-mask and recurrent+static-mask fresh."}
+{
+ "minutes": 270,
+ "jobs": [
+  {
+   "algo": "maskable",
+   "resume_run_id": "47662951255"
+  },
+  {
+   "algo": "recurrent_dynmask",
+   "resume_run_id": "47662951255"
+  },
+  {
+   "algo": "recurrent_masked",
+   "resume_run_id": "47662951255"
+  }
+ ],
+ "attempt": 6,
+ "note": "all three resume from 47662951255. Reward rebalance from that run's evidence: every policy drifted to standing still (last episodes 1-2 cells) while fall-caused consciousness loss cost up to -1/step; vitals_step_cap 20->2 and novelty 0.2->0.4, the fall penalty itself unchanged."
+}
