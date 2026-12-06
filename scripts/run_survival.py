@@ -137,6 +137,10 @@ def main():
     ap.add_argument("--height", type=int, default=768)
     ap.add_argument("--run-dir", default="runs/survival_live")
     ap.add_argument("--checkpoint-every", type=int, default=2000)
+    ap.add_argument("--deterministic", action="store_true",
+                    help="play with argmax actions (default: sample, as the policies are evaluated)")
+    ap.add_argument("--record", default="", help="play mode: write an evaluation video (mp4). Game footage is "
+                    "private: keep it under a private/ folder (CI encrypts those); publish only with owner approval")
     args = ap.parse_args()
 
     import torch
@@ -185,22 +189,35 @@ def main():
         else:
             obs, _ = env.reset(seed=args.seed)
             lstm, start, steps = None, np.ones((1,), dtype=bool), 0
+            writer = None
+            if args.record and cfg["backend"] == "game" and "private" not in Path(args.record).parts:
+                raise SystemExit("game footage must be recorded under a private/ folder")
             while steps < args.steps and ctl.check() and not (args.seconds and time.monotonic() - t0 > args.seconds):
                 if args.algo == "maskable":
-                    action, _ = model.predict(obs, deterministic=True, action_masks=env.action_masks())
+                    action, _ = model.predict(obs, deterministic=args.deterministic, action_masks=env.action_masks())
                 elif args.algo == "recurrent":
-                    action, lstm = model.predict(obs, state=lstm, episode_start=start, deterministic=True)
+                    action, lstm = model.predict(obs, state=lstm, episode_start=start, deterministic=args.deterministic)
                     start = np.zeros((1,), dtype=bool)
                 else:
-                    action, _ = model.predict(obs, deterministic=True)
+                    action, _ = model.predict(obs, deterministic=args.deterministic)
                 obs, r, term, trunc, info = env.step(action)
                 steps += 1
+                if args.record:
+                    import cv2
+                    f = env.frame
+                    if writer is None:
+                        Path(args.record).parent.mkdir(parents=True, exist_ok=True)
+                        writer = cv2.VideoWriter(args.record, cv2.VideoWriter_fourcc(*"mp4v"), 6.0, (f.shape[1], f.shape[0]))
+                    writer.write(f)
                 emit(event="step", steps=steps, action=info["action"], reward=r, components=info["reward_components"],
                      stats=info.get("stats"),
                      episode=info.get("episode_stats"), wall=round(time.monotonic() - t0, 1))
                 if term or trunc:
                     obs, _ = env.reset()
                     start = np.ones((1,), dtype=bool)
+        if args.mode == "play" and args.record and writer is not None:
+            writer.release()
+            emit(event="recording", path=args.record, source="mock" if cfg["backend"] == "tileworld" else "game")
         emit(event="done", stopped=ctl.stopped.is_set())
     except Exception as e:  # noqa: BLE001
         emit(event="error", message=f"{type(e).__name__}: {str(e)[:300]}")

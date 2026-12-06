@@ -138,7 +138,14 @@ def run_arm(algo, train_seed, args, config, out, device, eval_seeds):
 
     def venv_for(level):
         cfg = level_config(config, level) if args.curriculum else config
-        thunks = [make_env(cfg, algo, train_seed * 1000 + i) for i in range(args.n_envs)]
+        thunks = []
+        for i in range(args.n_envs):
+            lvl = level
+            # replay: a share of the envs keeps earlier levels so promoted skills are not forgotten
+            if args.curriculum and args.replay > 0 and level > 1 and i < round(args.n_envs * args.replay):
+                lvl = 1 + i % (level - 1)
+            thunks.append(make_env(level_config(config, lvl) if args.curriculum else config, algo,
+                                   train_seed * 1000 + i))
         return (SubprocVecEnv(thunks) if args.subproc else DummyVecEnv(thunks)), cfg
 
     venv, cfg = venv_for(state["level"])
@@ -190,6 +197,7 @@ def main():
     ap.add_argument("--eval-every", type=int, default=20000)
     ap.add_argument("--curriculum", action="store_true", help="mining curriculum (chambers levels 1..4)")
     ap.add_argument("--start-level", type=int, default=1)
+    ap.add_argument("--replay", type=float, default=0.0, help="share of envs on earlier levels (curriculum)")
     ap.add_argument("--device", default="auto", help="auto|cpu|cuda")
     ap.add_argument("--out", default="runs/survival")
     args = ap.parse_args()
@@ -201,7 +209,7 @@ def main():
     eval_seeds = [int(s) for s in args.eval_seeds.split(",")]
     report = {"config": args.config, "data_source": "mock" if config["backend"] == "tileworld" else "game",
               "curriculum": args.curriculum, "device": device, "train_steps": args.steps, "eval_seeds": eval_seeds,
-              "n_envs": args.n_envs, "results": {}}
+              "n_envs": args.n_envs, "replay": args.replay, "results": {}}
     for algo in args.algos.split(","):
         assert algo in ALGOS, algo
         for train_seed in [int(s) for s in args.train_seeds.split(",")]:
