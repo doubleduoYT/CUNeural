@@ -164,6 +164,14 @@ def run_arm(algo, train_seed, args, config, out, device, eval_seeds):
                                    train_seed * 1000 + i))
         return (SubprocVecEnv(thunks) if args.subproc else DummyVecEnv(thunks)), cfg
 
+    def final_all(model, state):
+        # Fair final comparison: the same held-out seeds on every level, whatever level training reached.
+        state["final_all_levels"], state["final_at_steps"] = {}, state["steps"]
+        for lvl in range(1, MAX_LEVEL + 1):
+            res = evaluate(model, algo, level_config(config, lvl), eval_seeds, deterministic=False)
+            state["final_all_levels"][str(lvl)] = res["mean"]
+            print(f"{algo}/seed{train_seed} final level={lvl} sto={res['mean']}", flush=True)
+
     venv, cfg = venv_for(state["level"])
     ckpt = arm_dir / "model.zip"
     model = build(algo, venv, train_seed, device, args.n_steps, ckpt if state["steps"] else None)
@@ -172,6 +180,9 @@ def run_arm(algo, train_seed, args, config, out, device, eval_seeds):
         if args.max_minutes and time.monotonic() - t_start > args.max_minutes * 60:
             print(f"{algo}/seed{train_seed} time budget reached at {state['steps']} steps (resumable)", flush=True)
             venv.close()
+            if args.curriculum and args.final_eval_all:
+                final_all(model, state)    # comparable all-level snapshot; the arm stays resumable
+                state_path.write_text(json.dumps(state, indent=2))
             return state
         chunk = min(args.eval_every, args.steps - state["steps"])
         t = time.monotonic()
@@ -218,12 +229,7 @@ def run_arm(algo, train_seed, args, config, out, device, eval_seeds):
         print(msg, f"fps={state['fps']}", flush=True)
     venv.close()
     if args.curriculum and args.final_eval_all:
-        # Fair final comparison: the same held-out seeds on every level, whatever level training reached.
-        state["final_all_levels"] = {}
-        for lvl in range(1, MAX_LEVEL + 1):
-            res = evaluate(model, algo, level_config(config, lvl), eval_seeds, deterministic=False)
-            state["final_all_levels"][str(lvl)] = res["mean"]
-            print(f"{algo}/seed{train_seed} final level={lvl} sto={res['mean']}", flush=True)
+        final_all(model, state)
     state["done"] = True
     state_path.write_text(json.dumps(state, indent=2))
     return state
