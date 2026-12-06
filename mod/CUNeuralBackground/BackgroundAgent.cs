@@ -160,7 +160,7 @@ namespace CUNeural.Background
         static int Code(KeyCode k) { return k == KeyCode.A ? 1 : k == KeyCode.D ? 2 : -1; }
         static int Code(string k) { return String.Equals(k, "a", StringComparison.OrdinalIgnoreCase) ? 1 : String.Equals(k, "d", StringComparison.OrdinalIgnoreCase) ? 2 : -1; }
         static bool Held(int k) { if (Active && k > 0 && k == key) { keyReads++; return true; } return false; }
-        static bool Edge(int k) { return k > 0 && Active && Time.frameCount == startFrame && k == key; }
+        static bool Edge(int k) { if (k > 0 && Active && Time.frameCount == startFrame && k == key) { keyReads++; return true; } return false; }
         static bool Released(int k) { return k > 0 && Time.frameCount == endFrame && k == oldKey; }
         public static bool Key(KeyCode k) { return armed ? Held(Code(k)) : Input.GetKey(k); }
         public static bool Key(string k) { return armed ? Held(Code(k)) : Input.GetKey(k); }
@@ -248,7 +248,7 @@ namespace CUNeural.Background
         void OnDestroy()
         {
             armed = false; key = mouse = 0;
-            if (harmony != null) harmony.UnpatchSelf();
+            if (harmony != null) harmony.UnpatchAll("org.cuneural.background");
         }
     }
 }
