@@ -8,7 +8,7 @@ name: bridge-windows
 on:
   push:
     branches: [claude/survival-upgrade]
-    paths: [.github/workflows/bridge-windows.yml, mod/**, scripts/windows_*_probe.py, scripts/encrypt_private.sh, scripts/run_survival.py, cuneural/survival_env.py, cuneural/launcher.py]
+    paths: [.github/workflows/bridge-windows.yml, mod/**, scripts/windows_*_probe.py, scripts/encrypt_private.sh, scripts/run_survival.py, cuneural/survival_env.py, cuneural/launcher.py, windows/**]
   workflow_dispatch:
 
 permissions:
@@ -93,6 +93,14 @@ jobs:
       - name: Launcher GUI smoke (window opens and closes)
         timeout-minutes: 3
         run: python -c "from cuneural.launcher import Launcher; l = Launcher(); l.update(); l.destroy(); print('launcher ok')"
+      - name: Install script smoke (research copy + bridge build)
+        timeout-minutes: 8
+        shell: pwsh
+        run: |
+          & windows\install_bridge.ps1 -Game "$env:CU_GAME_DIR\CasualtiesUnknown.exe" -Dest "$env:RUNNER_TEMP\rc"
+          if (-not (Test-Path "$env:RUNNER_TEMP\rc\BepInEx\plugins\CUNeuralBridge.dll")) { throw "bridge dll missing" }
+          Remove-Item -Recurse -Force "$env:RUNNER_TEMP\rc"
+          Write-Host "install_bridge.ps1 ok"
       - name: Survival env on the real game (short training smoke; untrained policy)
         timeout-minutes: 12
         shell: bash
