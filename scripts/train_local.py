@@ -36,6 +36,33 @@ def install_seed(source, target):
         os.replace(staged, target)
 
 
+def prepare_game_profile(out, allow_existing):
+    import winreg
+
+    profile = Path(os.environ["USERPROFILE"]) / "AppData/LocalLow/Orsoniks/CasualtiesUnknown"
+    registry = r"Software\Orsoniks\CasualtiesUnknown"
+    marker = out / "game_profile.json"
+    if marker.is_file() and json.loads(marker.read_text()) == str(profile):
+        return
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, registry):
+            has_registry = True
+    except FileNotFoundError:
+        has_registry = False
+    if profile.exists() or has_registry:
+        if not allow_existing:
+            raise ValueError("This Windows account already has C:U data. "
+                             "Use a separate Windows account or explicitly allow a backed-up profile.")
+        backup = Path(tempfile.mkdtemp(prefix="pre-training-profile-", dir=out))
+        if profile.exists():
+            shutil.copytree(profile, backup / "LocalLow")
+        if has_registry:
+            subprocess.run(["reg.exe", "export", "HKCU" + chr(92) + registry, str(backup / "preferences.reg")],
+                           check=True, stdout=subprocess.DEVNULL)
+        print(f"Backed up existing C:U data: {backup}", flush=True)
+    marker.write_text(json.dumps(str(profile)), encoding="utf-8")
+
+
 def train_chunk(exe, out, checkpoint, steps, deadline, save_every, device):
     from cuneural.windows_display import require_foreground
 
@@ -50,6 +77,8 @@ def train_chunk(exe, out, checkpoint, steps, deadline, save_every, device):
                 require_foreground(game.pid)
                 break
             except RuntimeError:
+                if time.monotonic() >= deadline:
+                    raise subprocess.TimeoutExpired(str(exe), 0)
                 if time.monotonic() >= startup_deadline:
                     raise
                 time.sleep(0.5)
@@ -83,10 +112,14 @@ def main():
     parser.add_argument("--max-steps", type=int, help="Optional additional step budget for this invocation.")
     parser.add_argument("--save-every", type=int, default=256)
     parser.add_argument("--device", default="cpu")
+    parser.add_argument("--allow-existing-profile", action="store_true",
+                        help="Back up existing C:U user data and allow training on this account.")
     args = parser.parse_args()
     if sys.platform != "win32":
         parser.error("Run this launcher from an interactive Windows desktop.")
     import msvcrt
+
+    import psutil
 
     from cuneural.cli import fingerprint
 
@@ -112,9 +145,13 @@ def main():
             msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
         except OSError:
             parser.error("A trainer already owns this output folder.")
+        if any((process.info["name"] or "").casefold() == exe.name.casefold()
+               for process in psutil.process_iter(["name"])):
+            parser.error("Close any running C:U game before starting local training.")
         candidate = checkpoint if checkpoint.is_file() else args.checkpoint
         if candidate is None or json.loads(candidate.with_suffix(".json").read_text()) != metadata:
             parser.error("Use the CNN checkpoint and matching JSON from the exploration run.")
+        prepare_game_profile(out, args.allow_existing_profile)
         install_seed(args.checkpoint, checkpoint)
         start = current = checkpoint_steps(checkpoint)
         empty_chunks = 0
@@ -148,6 +185,8 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
+        sys.exit(str(error))
     except KeyboardInterrupt:
         print("Stopped. The most recent completed checkpoint is available for resume.", flush=True)
         sys.exit(130)
