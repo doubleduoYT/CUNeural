@@ -123,6 +123,8 @@ def run_arm(algo, train_seed, args, config, out, device, eval_seeds):
     state_path = arm_dir / "state.json"
     state = json.loads(state_path.read_text()) if state_path.exists() else {"steps": 0, "level": args.start_level,
                                                                             "evals": [], "wall": 0.0}
+    if state.get("done") and algo != "random" and state["steps"] < args.steps:
+        state["done"] = False          # a larger budget continues a finished arm
     if state.get("done"):
         return state
     if algo == "random":
@@ -131,6 +133,8 @@ def run_arm(algo, train_seed, args, config, out, device, eval_seeds):
             cfg = level_config(config, lvl) if lvl else config
             res = evaluate(None, algo, cfg, eval_seeds)
             state["evals"].append({"steps": 0, "level": lvl, "mean": res["mean"], "std": res["std"]})
+            if lvl:
+                state.setdefault("final_all_levels", {})[str(lvl)] = res["mean"]
             print(f"random level={lvl} det={res['mean']}", flush=True)
         state["done"] = True
         state_path.write_text(json.dumps(state, indent=2))
@@ -152,7 +156,12 @@ def run_arm(algo, train_seed, args, config, out, device, eval_seeds):
     venv, cfg = venv_for(state["level"])
     ckpt = arm_dir / "model.zip"
     model = build(algo, venv, train_seed, device, args.n_steps, ckpt if state["steps"] else None)
+    t_start = time.monotonic()
     while state["steps"] < args.steps:
+        if args.max_minutes and time.monotonic() - t_start > args.max_minutes * 60:
+            print(f"{algo}/seed{train_seed} time budget reached at {state['steps']} steps (resumable)", flush=True)
+            venv.close()
+            return state
         chunk = min(args.eval_every, args.steps - state["steps"])
         t = time.monotonic()
         model.learn(total_timesteps=chunk, reset_num_timesteps=False)
@@ -179,6 +188,13 @@ def run_arm(algo, train_seed, args, config, out, device, eval_seeds):
         state_path.write_text(json.dumps(state, indent=2))
         print(msg, f"fps={state['fps']}", flush=True)
     venv.close()
+    if args.curriculum and args.final_eval_all:
+        # Fair final comparison: the same held-out seeds on every level, whatever level training reached.
+        state["final_all_levels"] = {}
+        for lvl in range(1, MAX_LEVEL + 1):
+            res = evaluate(model, algo, level_config(config, lvl), eval_seeds, deterministic=False)
+            state["final_all_levels"][str(lvl)] = res["mean"]
+            print(f"{algo}/seed{train_seed} final level={lvl} sto={res['mean']}", flush=True)
     state["done"] = True
     state_path.write_text(json.dumps(state, indent=2))
     return state
@@ -201,6 +217,8 @@ def main():
     ap.add_argument("--replay", type=float, default=0.0, help="share of envs on earlier levels (curriculum)")
     ap.add_argument("--device", default="auto", help="auto|cpu|cuda")
     ap.add_argument("--out", default="runs/survival")
+    ap.add_argument("--max-minutes", type=float, default=0, help="stop (resumable) after this wall time")
+    ap.add_argument("--final-eval-all", action="store_true", help="when done, evaluate on every curriculum level")
     args = ap.parse_args()
     torch.set_num_threads(args.threads or os.cpu_count() or 1)
     config = json.loads(Path(args.config).read_text())

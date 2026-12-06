@@ -1,0 +1,3 @@
+{"arms": ["random", "ppo", "maskable", "maskable_rnd", "recurrent", "recurrent_masked"],
+ "seeds": [0, 1, 2], "steps": 5000000, "max_minutes": 300, "resume_run_id": "", "replay": 0.25, "max_parallel": 17,
+ "note": "fair mock comparison on the 5-level mining curriculum: same obs/actions/reward/budget, 3 seeds, final evaluation on every level with 8 held-out seeds"}

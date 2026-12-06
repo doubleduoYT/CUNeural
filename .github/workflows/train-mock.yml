@@ -1,0 +1,118 @@
+# Large-scale, bounded MOCK training (tile world only; no game, no secrets) on standard
+# Linux runners (free for public repositories). One job per arm x seed, at most
+# max_parallel at once, each capped at max_minutes (+ final all-level evaluation) and
+# a hard job timeout. Resumable across runs through resume_run_id.
+# Requested by committing train-requests/mock.json:
+#   {"arms": [...], "seeds": [...], "steps": N, "max_minutes": M, "resume_run_id": "" | run id,
+#    "replay": 0.25, "max_parallel": 10}
+name: train-mock
+
+on:
+  push:
+    branches: [claude/survival-upgrade]
+    paths: [train-requests/mock.json]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: train-mock
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.p.outputs.matrix }}
+      steps: ${{ steps.p.outputs.steps }}
+      minutes: ${{ steps.p.outputs.minutes }}
+      resume: ${{ steps.p.outputs.resume }}
+      replay: ${{ steps.p.outputs.replay }}
+      parallel: ${{ steps.p.outputs.parallel }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: p
+        run: |
+          python3 - <<'PY'
+          import json, os, re, sys
+          r = json.load(open("train-requests/mock.json"))
+          arms = r["arms"]; seeds = [int(s) for s in r["seeds"]]
+          ok = {"random", "ppo", "maskable", "maskable_rnd", "recurrent", "recurrent_masked"}
+          if not arms or set(arms) - ok: sys.exit("bad arms")
+          if not seeds or len(seeds) > 5 or any(not 0 <= s < 100 for s in seeds): sys.exit("1-5 seeds in 0..99")
+          if len(arms) * len(seeds) > 30: sys.exit("at most 30 jobs")
+          steps, minutes = int(r["steps"]), int(r.get("max_minutes", 300))
+          if not 1000 <= steps <= 20_000_000 or not 5 <= minutes <= 320: sys.exit("steps/minutes out of range")
+          resume = str(r.get("resume_run_id", ""))
+          if resume and not re.fullmatch(r"[0-9]+", resume): sys.exit("resume_run_id must be numeric")
+          replay = float(r.get("replay", 0.25)); par = max(1, min(int(r.get("max_parallel", 10)), 20))
+          inc = [{"arm": a, "seed": s} for a in arms for s in seeds]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"matrix={json.dumps({'include': inc})}\nsteps={steps}\nminutes={minutes}\n"
+                      f"resume={resume}\nreplay={replay}\nparallel={par}\n")
+          print(len(inc), "jobs", steps, "steps", minutes, "min", "resume", resume or "-")
+          PY
+
+  train:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(needs.plan.outputs.parallel) }}
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      PYTHONPATH: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install deps (CPU torch)
+        run: |
+          python -m pip install -q --index-url https://download.pytorch.org/whl/cpu torch==2.7.1
+          python -m pip install -q -r requirements.txt
+      - name: Download the previous checkpoint
+        if: needs.plan.outputs.resume != ''
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: mock-${{ matrix.arm }}-seed${{ matrix.seed }}
+          run-id: ${{ needs.plan.outputs.resume }}
+          github-token: ${{ github.token }}
+          path: out/${{ matrix.arm }}_seed${{ matrix.seed }}
+      - name: Train (mock; resumable; time-boxed)
+        run: |
+          rm -f out/${{ matrix.arm }}_seed${{ matrix.seed }}/report.json
+          python scripts/train_survival.py --algos ${{ matrix.arm }} --train-seeds ${{ matrix.seed }} \
+            --steps ${{ needs.plan.outputs.steps }} --eval-every 100000 --curriculum \
+            --replay ${{ needs.plan.outputs.replay }} --threads 4 --final-eval-all \
+            --max-minutes ${{ needs.plan.outputs.minutes }} --out out
+          cp out/report.json out/${{ matrix.arm }}_seed${{ matrix.seed }}/report.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mock-${{ matrix.arm }}-seed${{ matrix.seed }}
+          path: out/${{ matrix.arm }}_seed${{ matrix.seed }}
+          retention-days: 30
+
+  report:
+    needs: train
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: mock-*
+          path: arts
+      - name: Compare arms across seeds (mock)
+        run: |
+          ls arts
+          python3 scripts/compare_report.py arts/*/report.json --out mock-comparison.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mock-comparison
+          path: mock-comparison.json
+          retention-days: 30

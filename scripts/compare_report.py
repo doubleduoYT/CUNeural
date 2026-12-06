@@ -27,7 +27,10 @@ def arm_rows(report):
             if e.get("steps") and e.get("level") is not None and all(m.get(k, 0) >= v for k, v in GATE.items()):
                 cleared.setdefault(e["level"], e["steps"])
         final = evals[-1] if evals else {}
-        yield arm, seed, {"budget": budget, "cleared": cleared, "final_level": res.get("level"),
+        fal = res.get("final_all_levels") or {}
+        solved = sorted(int(l) for l, m in fal.items() if all(m.get(k, 0) >= v for k, v in GATE.items()))
+        yield arm, seed, {"budget": budget, "cleared": cleared, "final_all_levels": fal, "final_levels_solved": solved,
+                          "final_left_start_mean": (sum(m.get("left_start", 0) for m in fal.values()) / len(fal)) if fal else None, "final_level": res.get("level"),
                           "final_eval": final.get("mean", {}), "final_eval_level": final.get("level")}
 
 
@@ -47,14 +50,19 @@ def main():
     for arm, seeds in by_arm.items():
         l1 = [s["cleared"].get(1, budget + 1) for s in seeds.values()]
         levels = [len(s["cleared"]) for s in seeds.values()]
+        fin = [s["final_left_start_mean"] for s in seeds.values() if s["final_left_start_mean"] is not None]
         table.append({"arm": arm, "seeds": len(seeds), "levels_cleared_mean": statistics.mean(levels),
+                      "final_solved_mean": statistics.mean(len(s["final_levels_solved"]) for s in seeds.values()),
+                      "final_left_start_mean": statistics.mean(fin) if fin else None,
                       "level1_cleared_by_seeds": sum(x <= budget for x in l1),
                       "steps_to_level1_mean": statistics.mean(l1), "per_seed": seeds})
-    table.sort(key=lambda t: (-t["levels_cleared_mean"], t["steps_to_level1_mean"]))
+    table.sort(key=lambda t: (-t["final_solved_mean"], -(t["final_left_start_mean"] or 0),
+                              -t["levels_cleared_mean"], t["steps_to_level1_mean"]))
     out = {"data_source": "mock", "budget_steps": budget, "ranking": table}
     for t in table:
         print(f"{t['arm']:18s} seeds={t['seeds']} levels_cleared={t['levels_cleared_mean']:.2f} "
-              f"L1_cleared={t['level1_cleared_by_seeds']}/{t['seeds']} steps_to_L1={t['steps_to_level1_mean']:.0f}")
+              f"L1_cleared={t['level1_cleared_by_seeds']}/{t['seeds']} steps_to_L1={t['steps_to_level1_mean']:.0f} "
+              f"final_solved={t['final_solved_mean']:.2f} final_left_start={t['final_left_start_mean']}")
     if a.out:
         Path(a.out).write_text(json.dumps(out, indent=2, default=str))
 
