@@ -61,6 +61,7 @@ class BridgeClient:
             while b"\n" not in self._buf:
                 chunk = self._sock.recv(1 << 16)
                 if not chunk:
+                    self.close()
                     raise BridgeError("bridge closed the connection")
                 self._buf += chunk
         except OSError as e:

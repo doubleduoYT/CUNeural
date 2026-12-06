@@ -53,6 +53,8 @@ class ActionConfig:
     verified_mouse: Sequence[str] = ("none",)
     verified_keys: Sequence[str] = ()
     aim_enabled: bool = False
+    screen_aim: bool = False
+    drag_enabled: bool = False
 
     @classmethod
     def from_dict(cls, d: dict) -> "ActionConfig":
@@ -70,17 +72,24 @@ class ActionConfig:
         if not self.hold_ticks or min(self.hold_ticks) < 1:
             raise ValueError("hold_ticks must be positive")
         for m in self.verified_mouse:
-            if m not in MOUSE:
+            if m not in self.mouse_actions:
                 raise ValueError(f"unknown mouse action {m}")
         for k in self.verified_keys:
             if k not in self.keys:
                 raise ValueError(f"verified key {k} not in keys")
+        if self.drag_enabled and not self.screen_aim:
+            raise ValueError("drag requires screen aim")
         if any(m != "none" for m in self.verified_mouse) and not self.aim_enabled:
             raise ValueError("mouse buttons need aim_enabled (a verified cursor mapping)")
 
     @property
+    def mouse_actions(self):
+        return MOUSE + (("right_drag",) if self.drag_enabled else ())
+
+    @property
     def nvec(self) -> list[int]:
-        return [len(MOVES), 2, len(self.hold_ticks), 1 + self.aim_grid ** 2, len(MOUSE), 1 + len(self.keys)]
+        cells = self.aim_grid ** 2
+        return [len(MOVES), 2, len(self.hold_ticks), 1 + cells * (2 if self.screen_aim else 1), len(self.mouse_actions), 1 + len(self.keys)] + ([cells] if self.drag_enabled else [])
 
     def mask(self) -> np.ndarray:
         """Flat boolean mask over all heads (sb3-contrib MultiDiscrete convention)."""
@@ -88,10 +97,12 @@ class ActionConfig:
             [m in self.verified_moves for m in MOVES],
             [True, bool(self.verified_jump)],
             [True] * len(self.hold_ticks),
-            [True] + [bool(self.aim_enabled)] * self.aim_grid ** 2,
-            [m in self.verified_mouse for m in MOUSE],
+            [True] + [bool(self.aim_enabled)] * (self.nvec[3]-1),
+            [m in self.verified_mouse for m in self.mouse_actions],
             [True] + [k in self.verified_keys for k in self.keys],
         ]
+        if self.drag_enabled:
+            parts.append([True] * self.aim_grid ** 2)
         return np.array([b for p in parts for b in p], dtype=bool)
 
 
@@ -103,11 +114,17 @@ class Decoded:
     aim: Optional[tuple[float, float]]      # offset from the player, normalized region units
     mouse: str
     key: Optional[str]
+    screen_target: Optional[tuple[float, float]] = None
+    drag_target: Optional[tuple[float, float]] = None
 
     def name(self) -> str:
         bits = [self.move] + (["jump"] if self.jump else [])
         if self.mouse != "none":
             bits.append(f"{self.mouse}@{self.aim[0]:+.2f},{self.aim[1]:+.2f}" if self.aim else self.mouse)
+        if self.screen_target is not None:
+            bits.append(f"screen:{self.screen_target[0]:.2f},{self.screen_target[1]:.2f}")
+        if self.drag_target is not None:
+            bits.append(f"drag_to:{self.drag_target[0]:.2f},{self.drag_target[1]:.2f}")
         if self.key:
             bits.append(f"key:{self.key}")
         return "+".join(bits) + f"x{self.hold_ticks}"
@@ -115,10 +132,17 @@ class Decoded:
 
 def decode(action: Sequence[int], cfg: ActionConfig) -> Decoded:
     a = [int(v) for v in action]
-    if len(a) != 6 or any(v < 0 or v >= n for v, n in zip(a, cfg.nvec)):
+    if len(a) != len(cfg.nvec) or any(v < 0 or v >= n for v, n in zip(a, cfg.nvec)):
         raise ValueError(f"action {a} outside {cfg.nvec}")
     aim = None
-    if a[3] > 0:
+    screen_target = None
+    cells = cfg.aim_grid ** 2
+    def screen_cell(i):
+        r, c = divmod(i, cfg.aim_grid)
+        return ((c+.5)/cfg.aim_grid, (r+.5)/cfg.aim_grid)
+    if a[3] > cells:
+        screen_target = screen_cell(a[3]-cells-1)
+    elif a[3] > 0:
         i = a[3] - 1
         g = cfg.aim_grid
         r, c = divmod(i, g)
@@ -126,8 +150,12 @@ def decode(action: Sequence[int], cfg: ActionConfig) -> Decoded:
         sx = cfg.aim_span / half if half else 0.0
         sy = (cfg.aim_span if cfg.aim_span_y is None else cfg.aim_span_y) / half if half else 0.0
         aim = ((c - half) * sx, (r - half) * sy)
-    return Decoded(MOVES[a[0]], bool(a[1]), cfg.hold_ticks[a[2]], aim, MOUSE[a[4]],
-                   cfg.keys[a[5] - 1] if a[5] > 0 else None)
+    mouse = cfg.mouse_actions[a[4]]
+    drag_target = screen_cell(a[6]) if cfg.drag_enabled and mouse == "right_drag" else None
+    if drag_target is not None and screen_target is None:
+        screen_target = (.5, .5)
+    return Decoded(MOVES[a[0]], bool(a[1]), cfg.hold_ticks[a[2]], aim, mouse,
+                   cfg.keys[a[5] - 1] if a[5] > 0 else None, screen_target, drag_target)
 
 
 def is_allowed(action: Sequence[int], cfg: ActionConfig) -> bool:
@@ -149,6 +177,8 @@ class Executor:
 
     def run(self, d: Decoded, player_screen: Optional[Sequence[float]]) -> dict:
         """Returns what was actually executed (masked parts are refused, not silently changed)."""
+        if d.screen_target is not None or d.drag_target is not None:
+            raise ValueError("Extended screen/drag actions require the game-local background runner")
         executed = {"keys": [], "mouse": "none", "target": None}
         try:
             keys = []

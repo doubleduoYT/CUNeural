@@ -93,3 +93,31 @@ def test_get_state_roundtrip_v1_draft():
         r = c.call("get_state")
     srv.close()
     assert r["schema"] == "cuneural.state.v1-draft" and r["state"]["consciousness"] is None
+
+
+def test_eof_disconnect_allows_next_call_to_reconnect_without_replay():
+    srv=socket.socket()
+    srv.bind(("127.0.0.1",0))
+    srv.listen(2)
+    srv.settimeout(3)
+    received=[]
+    def serve():
+        for reply in (None,b'{"ok":true,"frame":42}\n'):
+            conn,_=srv.accept()
+            with conn:
+                with conn.makefile("rb") as stream:
+                    received.append(stream.readline())
+                    if reply is not None:
+                        conn.sendall(reply)
+    worker=threading.Thread(target=serve,daemon=True)
+    worker.start()
+    try:
+        with BridgeClient(port=srv.getsockname()[1],timeout=2) as client:
+            with pytest.raises(BridgeError,match="closed"):
+                client.call("get_state")
+            assert client._sock is None
+            assert client.call("ping")["frame"]==42
+        worker.join(timeout=3)
+        assert received==[b"get_state\n",b"ping\n"]
+    finally:
+        srv.close()

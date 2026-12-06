@@ -216,21 +216,29 @@ namespace CUNeural.Bridge
                 int solid = 0, errors = 0;
                 // Occupancy rows from top (dy=+W) to bottom (dy=-W), columns dx=-W..+W: '#' solid, '.' air.
                 var rows = new StringBuilder("[");
+                var materials = new StringBuilder("[");
                 for (int dy = BlockWindow; dy >= -BlockWindow; dy--)
                 {
                     rows.Append(dy == BlockWindow ? "\"" : ",\"");
+                    materials.Append(dy == BlockWindow ? "[" : ",[");
                     for (int dx = -BlockWindow; dx <= BlockWindow; dx++)
                     {
                         bool sol = false;
-                        try { sol = Solid(GetBlock(worlds[0], px + dx, py + dy)); } catch { errors++; }
+                        object block = null;
+                        try { block = GetBlock(worlds[0], px + dx, py + dy); sol = Solid(block); } catch { errors++; }
+                        if (dx != -BlockWindow) materials.Append(",");
+                        materials.Append(block is int || block is short || block is byte || block is ushort || block is long ? Convert.ToInt64(block).ToString(System.Globalization.CultureInfo.InvariantCulture) : "null");
                         if (sol) solid++;
                         rows.Append(sol ? '#' : '.');
                     }
                     rows.Append("\"");
+                    materials.Append("]");
                 }
                 rows.Append("]");
+                materials.Append("]");
                 sb.Append(",\"player_block\":[").Append(px).Append(",").Append(py).Append("]")
                   .Append(",\"near\":").Append(rows.ToString())
+                  .Append(",\"material_ids\":").Append(errors == 0 ? materials.ToString() : "null")
                   .Append(",\"solid_near\":").Append(errors > 0 ? "null" : solid.ToString())
                   .Append(",\"window\":").Append(2 * BlockWindow + 1);
                 int cx, cy;
@@ -364,7 +372,10 @@ namespace CUNeural.Bridge
                 return;
             }
             try { HandleInner(client); }
-            finally { Interlocked.Decrement(ref _clients); }
+            catch (System.IO.IOException) { }
+            catch (SocketException) { }
+            catch (ObjectDisposedException) { }
+            finally { client.Close(); Interlocked.Decrement(ref _clients); }
         }
 
         void HandleInner(TcpClient client)
@@ -457,10 +468,96 @@ namespace CUNeural.Bridge
             if (g is bool && !(bool)g) _accAirFrames++;
         }
 
+        // Explicit opt-in manual demonstrations only. Never poll desktop-wide
+        // input, arbitrary characters, clipboard or text. Discard any window
+        // containing an unfocused/paused/missing-player frame.
+        static readonly string[] DemoNames = { "a","d","space","w","s","x","tab","r","c","q","t","f","ctrl","shift","mouse0","mouse1" };
+        static readonly KeyCode[] DemoKeys = { KeyCode.A,KeyCode.D,KeyCode.Space,KeyCode.W,KeyCode.S,KeyCode.X,KeyCode.Tab,KeyCode.R,KeyCode.C,KeyCode.Q,KeyCode.T,KeyCode.F,KeyCode.LeftControl,KeyCode.LeftShift,KeyCode.Mouse0,KeyCode.Mouse1 };
+        readonly bool _demoEnabled = Environment.GetEnvironmentVariable("CUNEURAL_DEMO") == "1";
+        readonly int[] _demoHeld = new int[16], _demoDown = new int[16], _demoUp = new int[16];
+        int _demoFrames, _demoInvalid, _demoBody;
+        bool _demoRecording;
+        bool _demoPointer;
+        Vector2 _demoStartScreen, _demoEndScreen, _demoStartWorld;
+        void DemoSample()
+        {
+            if (!_demoEnabled || !_demoRecording) return;
+            if (!Application.isFocused || Time.timeScale <= 0 || _body == null)
+            { _demoInvalid++; return; }
+            int id = _body.GetInstanceID();
+            if (_demoFrames != 0 && _demoBody != id) { _demoInvalid++; return; }
+            try
+            {
+                _demoBody = id;
+                _demoFrames++;
+                bool mouse = false;
+                for (int i = 0; i < DemoKeys.Length; i++)
+                {
+                    bool held = Input.GetKey(DemoKeys[i]);
+                    bool down = Input.GetKeyDown(DemoKeys[i]);
+                    bool up = Input.GetKeyUp(DemoKeys[i]);
+                    if (held) _demoHeld[i]++;
+                    if (down) _demoDown[i]++;
+                    if (up) _demoUp[i]++;
+                    if (i >= 14 && (held || down || up)) mouse = true;
+                }
+                var cam = Camera.main;
+                if (mouse && cam != null && Screen.width > 0 && Screen.height > 0)
+                {
+                    var mp = Input.mousePosition;
+                    var screen = new Vector2(mp.x / Screen.width, 1f - mp.y / Screen.height);
+                    var world = cam.ScreenToWorldPoint(new Vector3(mp.x, mp.y, -cam.transform.position.z));
+                    if (!_demoPointer)
+                    {
+                        _demoPointer = true; _demoStartScreen = screen;
+                        _demoStartWorld = new Vector2(world.x, world.y);
+                    }
+                    _demoEndScreen = screen;
+                }
+            }
+            catch { _demoInvalid++; }
+        }
+
+        void DemoCounts(StringBuilder sb, int[] counts)
+        {
+            sb.Append("{");
+            for (int i = 0; i < DemoNames.Length; i++)
+            {
+                if (i != 0) sb.Append(",");
+                sb.Append(Json.Str(DemoNames[i])).Append(":").Append(counts[i]);
+            }
+            sb.Append("}");
+        }
+
+        void DemoReport(StringBuilder sb)
+        {
+            if (!_demoEnabled || !_demoRecording) return;
+            sb.Append(",\"demo_input\":{\"frames\":").Append(_demoFrames)
+              .Append(",\"invalid_frames\":").Append(_demoInvalid)
+              .Append(",\"body_id\":").Append(_demoBody).Append(",\"held\":");
+            DemoCounts(sb, _demoHeld);
+            sb.Append(",\"down\":"); DemoCounts(sb, _demoDown);
+            sb.Append(",\"up\":"); DemoCounts(sb, _demoUp);
+            sb.Append(",\"pointer_start\":").Append(_demoPointer ? Json.Val(_demoStartScreen) : "null")
+              .Append(",\"pointer_end\":").Append(_demoPointer ? Json.Val(_demoEndScreen) : "null")
+              .Append(",\"pointer_world\":").Append(_demoPointer ? Json.Val(_demoStartWorld) : "null").Append("}");
+            DemoReset();
+        }
+
+        void DemoReset()
+        {
+            Array.Clear(_demoHeld, 0, _demoHeld.Length);
+            Array.Clear(_demoDown, 0, _demoDown.Length);
+            Array.Clear(_demoUp, 0, _demoUp.Length);
+            _demoFrames = _demoInvalid = _demoBody = 0;
+            _demoPointer = false;
+        }
+
         void Update()
         {
             _ticks++;
             Accumulate();
+            DemoSample();
             // Heartbeat in the BepInEx log: proves the Unity loop runs even if TCP does not.
             if (_beats < 60 && Time.realtimeSinceStartup >= _nextBeat)
             {
@@ -486,6 +583,8 @@ namespace CUNeural.Bridge
             sb.Append("{\"ok\":true,");
             Header(sb);
             if (cmd == "ping") { }
+            else if (cmd == "demo_start" && _demoEnabled) { DemoReset(); _demoRecording = true; }
+            else if (cmd == "demo_stop" && _demoEnabled) { _demoRecording = false; DemoReset(); }
             else if (cmd == "state") { sb.Append(",\"objects\":"); Objects(sb); }
             else if (cmd == "types") { sb.Append(",\"types\":"); SceneTypes(sb); }
             else if (cmd == "get_state") { sb.Append(",\"schema\":\"cuneural.state.v1-draft\",\"state\":"); State(sb); }
@@ -582,7 +681,7 @@ namespace CUNeural.Bridge
             {
                 var body = bodies[0];
                 var pos = ((Component)body).transform.position;
-                sb.Append(",\"pos_x\":").Append(Json.Num(pos.x)).Append(",\"pos_y\":").Append(Json.Num(pos.y));
+                sb.Append(",\"body_id\":").Append(body.GetInstanceID()).Append(",\"pos_x\":").Append(Json.Num(pos.x)).Append(",\"pos_y\":").Append(Json.Num(pos.y));
                 // Screen mapping for mouse aiming: normalized, top-left origin (same as capture).
                 var cam = Camera.main;
                 if (cam != null && Screen.width > 0 && Screen.height > 0)
@@ -607,6 +706,34 @@ namespace CUNeural.Bridge
                 Terrain(sb, pos, cursorWorld);
                 foreach (var s in BodySignals)
                     sb.Append(",").Append(Json.Str(s[0])).Append(":").Append(Json.Val(Read(body, bodyT, s[1])));
+                // Experimental read-only candidates. Presence is not semantic
+                // verification: missing fields stay null; never guess from wetness.
+                sb.Append(",\"water_candidates\":{");
+                bool waterFirst = true;
+                foreach (string field in new[] { "inWater", "isInWater", "underwater", "underWater", "submerged", "isSubmerged", "swimming", "isSwimming" })
+                {
+                    if (!waterFirst) sb.Append(",");
+                    waterFirst = false;
+                    object value = Read(body, bodyT, field);
+                    sb.Append(Json.Str("body." + field)).Append(":").Append(Json.Val(value is bool ? value : null));
+                }
+                if (limbT != null)
+                {
+                    UnityEngine.Object head = null;
+                    int heads = 0;
+                    foreach (var limb in UnityEngine.Object.FindObjectsOfType(limbT))
+                    {
+                        var name = Read(limb, limbT, "fullName") as string;
+                        if (name != null && string.Equals(name.Trim(), "head", StringComparison.OrdinalIgnoreCase))
+                        { head = limb; heads++; }
+                    }
+                    foreach (string field in new[] { "inWater", "isInWater", "underwater", "underWater", "submerged", "isSubmerged" })
+                    {
+                        object value = heads == 1 ? Read(head, limbT, field) : null;
+                        sb.Append(",").Append(Json.Str("head." + field)).Append(":").Append(Json.Val(value is bool ? value : null));
+                    }
+                }
+                sb.Append("}");
                 sb.Append(",\"limbs\":[");
                 if (limbT != null)
                 {
@@ -637,6 +764,7 @@ namespace CUNeural.Bridge
                 _accFrames = _accAirFrames = 0;
                 _blockDamageCalls = _blockSetCalls = _blockRemoved = 0;
             }
+            DemoReport(sb);
             sb.Append("}");
         }
 
