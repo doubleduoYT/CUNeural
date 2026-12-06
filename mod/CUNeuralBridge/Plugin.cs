@@ -192,7 +192,7 @@ namespace CUNeural.Bridge
             return true;
         }
 
-        const int BlockWindow = 3;  // (2*3+1)^2 = 49 blocks around the player
+        const int BlockWindow = 4;  // (2*4+1)^2 = 81 blocks around the player
 
         void Terrain(StringBuilder sb, Vector3 player, Vector3? cursor)
         {

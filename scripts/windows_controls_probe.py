@@ -161,7 +161,7 @@ def main():
         px_per_unit = (s_r["cursor_screen"][0] - s_l["cursor_screen"][0]) * sw / max(
             1e-6, s_r["cursor_world"][0] - s_l["cursor_world"][0])
         mark("scale", px_per_unit=round(px_per_unit, 3))
-        W = 3
+        W = 4
 
         def terrain(s=None):
             return (s or gs()).get("terrain") or {}
@@ -173,7 +173,7 @@ def main():
             for r, row in enumerate(rows):
                 for c, ch in enumerate(row):
                     ox, oy = c - W, W - r
-                    if ch != "#" or (ox, oy) in skip or max(abs(ox), abs(oy)) > 2:
+                    if ch != "#" or (ox, oy) in skip:
                         continue
                     exposed = any(0 <= r + j < len(rows) and 0 <= c + i < len(row) and rows[r + j][c + i] == "."
                                   for i, j in ((1, 0), (-1, 0), (0, 1), (0, -1)))

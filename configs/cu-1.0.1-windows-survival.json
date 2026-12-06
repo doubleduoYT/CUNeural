@@ -1,0 +1,51 @@
+{
+  "_comment": "Real game (research copy with the bridge mod). Only verified controls/signals are enabled; see docs/bridge/signals.md.",
+  "backend": "game",
+  "vision_from": "cu-1.0.1-windows-exploration.json",
+  "vision_overrides": {
+    "reset_timeout": 240
+  },
+  "bridge_port": 47800,
+  "frame_size": 84,
+  "stack": 4,
+  "episode_steps": 600,
+  "actions": {
+    "hold_ticks": [
+      1,
+      2,
+      4
+    ],
+    "aim_grid": 5,
+    "aim_span": 0.03,
+    "keys": [
+      "tab",
+      "r",
+      "c"
+    ],
+    "verified_moves": [
+      "none",
+      "left",
+      "right"
+    ],
+    "verified_jump": false,
+    "verified_mouse": [
+      "none"
+    ],
+    "verified_keys": [],
+    "aim_enabled": false
+  },
+  "reward": {
+    "verified": [
+      "pos_x",
+      "pos_y"
+    ],
+    "cell_w": 6.0,
+    "cell_h": 4.0,
+    "max_cells": 400,
+    "stall_after": 40,
+    "wall_push_after": 3,
+    "min_move": 0.05,
+    "max_step_dist": 40.0,
+    "mining_cap": 50
+  }
+}

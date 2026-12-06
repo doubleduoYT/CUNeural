@@ -8,7 +8,7 @@ name: bridge-windows
 on:
   push:
     branches: [claude/survival-upgrade]
-    paths: [.github/workflows/bridge-windows.yml, mod/**, scripts/windows_*_probe.py, scripts/encrypt_private.sh]
+    paths: [.github/workflows/bridge-windows.yml, mod/**, scripts/windows_*_probe.py, scripts/encrypt_private.sh, scripts/run_survival.py, cuneural/survival_env.py, cuneural/launcher.py]
   workflow_dispatch:
 
 permissions:
@@ -21,7 +21,7 @@ concurrency:
 jobs:
   probe:
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 40
     env:
       BEPINEX_URL: https://github.com/BepInEx/BepInEx/releases/download/v5.4.23.2/BepInEx_win_x64_5.4.23.2.zip
       BEPINEX_SHA256: f752ce4e838f4c305b9da1404b6745f2cff23b8bfd494f79f0c84d0a01f59b46
@@ -90,6 +90,33 @@ jobs:
         env:
           CUNEURAL_WATCH: Body,Limb,PlayerCamera,PreRunScript,TutorialHandler,Item
         run: python scripts/windows_controls_probe.py --game "$env:CU_GAME_DIR\CasualtiesUnknown.exe" --out runs/winbridge
+      - name: Launcher GUI smoke (window opens and closes)
+        timeout-minutes: 3
+        run: python -c "from cuneural.launcher import Launcher; l = Launcher(); l.update(); l.destroy(); print('launcher ok')"
+      - name: Survival env on the real game (short training smoke; untrained policy)
+        timeout-minutes: 12
+        shell: bash
+        env:
+          CUNEURAL_WATCH: Body,Limb,PlayerCamera,PreRunScript,TutorialHandler
+        run: |
+          python scripts/run_survival.py --config configs/cu-1.0.1-windows-survival.json --mode train \
+            --algo maskable --steps 256 --seconds 420 --checkpoint-every 128 \
+            --game "$CU_GAME_DIR/CasualtiesUnknown.exe" --run-dir runs/winbridge/survival < /dev/null \
+            | python -c "
+          import json, sys, collections
+          n, acts, comps, last = 0, collections.Counter(), collections.Counter(), None
+          for line in sys.stdin:
+              try: ev = json.loads(line)
+              except ValueError: continue
+              if ev.get('event') == 'step':
+                  n += 1; acts[ev['action']] += 1
+                  for k, v in (ev.get('components') or {}).items(): comps[k] += v
+              else:
+                  print(json.dumps(ev)[:300])
+              last = ev
+          print('step events:', n, 'top actions:', acts.most_common(6))
+          print('reward component sums:', {k: round(v, 3) for k, v in comps.items()})
+          "
       - name: BepInEx log (loader/plugin lines only)
         if: always()
         shell: bash
@@ -97,7 +124,7 @@ jobs:
           f="$CU_GAME_DIR/BepInEx/LogOutput.log"
           [ -f "$f" ] || { echo "no BepInEx log"; exit 0; }
           echo "lines: $(wc -l < "$f"), unity-log lines: $(grep -c 'Unity Log' "$f" || true)"
-          grep -E '^\[[A-Za-z]+ *: *(BepInEx|Preloader|CUNeural Bridge|HarmonyX)\]' "$f" | grep -v STALL | tail -n 30
+          grep -E '^\[[A-Za-z]+ *: *(BepInEx|Preloader|CUNeural Bridge|HarmonyX)\]' "$f" | grep -v -E 'STALL|terrain' | tail -n 30
           mkdir -p runs/winbridge/private && cp "$f" runs/winbridge/private/bepinex.log
       - name: Encrypt private diagnostics
         if: always()

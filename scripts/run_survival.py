@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""Train or play the survival agent; used by the GUI launcher and from the command line.
+
+Prints one JSON status line per event on stdout (``{"event": ...}``) and accepts
+``pause`` / ``resume`` / ``stop`` lines on stdin. Safety:
+  * input only goes to the launched game window (foreground check every step);
+  * every key/button is released after each step, on pause, stop, error and exit;
+  * emergency stop: F12 (global hotkey on Windows) or a ``STOP`` file in the run folder.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from cuneural.survival_env import SurvivalEnv  # noqa: E402
+
+ALL_KEYS = ("a", "d", "w", "s", "space", "tab", "e", "f", "q", "r", "c", "esc")
+
+
+def emit(**kw):
+    print(json.dumps(kw, default=str), flush=True)
+
+
+def release_everything():
+    if sys.platform != "win32":
+        return
+    try:
+        import pyautogui
+        for b in ("left", "right", "middle"):
+            pyautogui.mouseUp(button=b, _pause=False)
+        for k in ALL_KEYS:
+            pyautogui.keyUp(k, _pause=False)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+class Control:
+    def __init__(self, run_dir: Path):
+        self.paused = threading.Event()
+        self.stopped = threading.Event()
+        self.stop_file = run_dir / "STOP"
+        threading.Thread(target=self._stdin, daemon=True).start()
+        if sys.platform == "win32":
+            threading.Thread(target=self._hotkey, daemon=True).start()
+
+    def _stdin(self):
+        for line in sys.stdin:
+            cmd = line.strip().lower()
+            if cmd == "pause":
+                self.paused.set()
+            elif cmd == "resume":
+                self.paused.clear()
+            elif cmd == "stop":
+                self.stopped.set()
+
+    def _hotkey(self):
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.windll.user32
+        if not user32.RegisterHotKey(None, 1, 0, 0x7B):  # VK_F12
+            emit(event="warning", message="F12 hotkey unavailable; use the Stop button or a STOP file")
+            return
+        msg = wintypes.MSG()
+        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) != 0:
+            if msg.message == 0x0312:  # WM_HOTKEY
+                self.stopped.set()
+                release_everything()
+                emit(event="emergency_stop", source="F12")
+
+    def check(self):
+        if self.stop_file.exists():
+            self.stopped.set()
+        while self.paused.is_set() and not self.stopped.is_set():
+            release_everything()
+            time.sleep(0.2)
+        return not self.stopped.is_set()
+
+
+def launch_game(exe: str, width: int, height: int, port: int):
+    game = Path(exe)
+    if not game.is_file():
+        raise FileNotFoundError(f"game executable not found: {game}")
+    env = dict(os.environ, CUNEURAL_BRIDGE_PORT=str(port))
+    proc = subprocess.Popen([str(game), "-screen-fullscreen", "1", "-screen-width", str(width),
+                             "-screen-height", str(height)], cwd=game.parent, env=env)
+    os.environ["CUNEURAL_GAME_PID"] = str(proc.pid)
+    return proc
+
+
+def load_config(path: Path) -> dict:
+    cfg = json.loads(path.read_text())
+    if "vision_from" in cfg:  # reuse the calibrated capture section of another profile
+        cfg["vision"] = json.loads((path.parent / cfg["vision_from"]).read_text())["vision"]
+        cfg.setdefault("tick_seconds", json.loads((path.parent / cfg["vision_from"]).read_text())["tick_seconds"])
+    cfg.get("vision", {}).update(cfg.get("vision_overrides", {}))
+    return cfg
+
+
+def make_model(algo, env, device, seed, resume):
+    from sb3_contrib import MaskablePPO, RecurrentPPO
+    from stable_baselines3 import PPO
+    cls = {"ppo": PPO, "maskable": MaskablePPO, "recurrent": RecurrentPPO}[algo]
+    policy = "CnnLstmPolicy" if algo == "recurrent" else "CnnPolicy"
+    if resume and Path(resume).is_file():
+        return cls.load(resume, env=env, device=device)
+    return cls(policy, env, n_steps=256, batch_size=64, learning_rate=2.5e-4, ent_coef=0.01,
+               seed=seed, device=device, verbose=0)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--config", default="configs/mock-survival.json")
+    ap.add_argument("--mode", choices=("train", "play"), default="train")
+    ap.add_argument("--algo", choices=("ppo", "maskable", "recurrent"), default="maskable")
+    ap.add_argument("--model", default="", help="checkpoint to resume (train) or run (play)")
+    ap.add_argument("--device", default="auto")
+    ap.add_argument("--steps", type=int, default=10000)
+    ap.add_argument("--seconds", type=int, default=0, help="wall-clock limit (0 = none)")
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--game", default="", help="game exe (research copy with the bridge mod)")
+    ap.add_argument("--width", type=int, default=1024)
+    ap.add_argument("--height", type=int, default=768)
+    ap.add_argument("--run-dir", default="runs/survival_live")
+    ap.add_argument("--checkpoint-every", type=int, default=2000)
+    args = ap.parse_args()
+
+    import torch
+    device = ("cuda" if torch.cuda.is_available() else "cpu") if args.device == "auto" else args.device
+    run_dir = Path(args.run_dir)
+    (run_dir / "checkpoints").mkdir(parents=True, exist_ok=True)
+    cfg = load_config(Path(args.config))
+    ctl = Control(run_dir)
+    proc = None
+    env = None
+    try:
+        if cfg["backend"] == "game":
+            if not args.game:
+                raise SystemExit("--game is required for the game backend")
+            proc = launch_game(args.game, args.width, args.height, cfg.get("bridge_port", 47800))
+            from cuneural.bridge import BridgeClient
+            BridgeClient(port=cfg.get("bridge_port", 47800), timeout=10).wait(timeout=120, poll=2, cmd="alive")
+        env = SurvivalEnv(cfg, Path(args.config).parent)
+        emit(event="start", mode=args.mode, algo=args.algo, device=device, backend=cfg["backend"],
+             source="mock" if cfg["backend"] == "tileworld" else "game")
+        model = make_model(args.algo, env, device, args.seed, args.model)
+        t0 = time.monotonic()
+        if args.mode == "train":
+            from stable_baselines3.common.callbacks import BaseCallback
+
+            class Cb(BaseCallback):
+                def _on_step(self):
+                    info = self.locals["infos"][0]
+                    if self.num_timesteps % 20 == 0 or "episode_stats" in info:
+                        emit(event="step", steps=self.num_timesteps, action=info.get("action"),
+                             reward=float(self.locals["rewards"][0]), components=info.get("reward_components"),
+                             episode=info.get("episode_stats"), wall=round(time.monotonic() - t0, 1))
+                    if self.num_timesteps % args.checkpoint_every == 0:
+                        p = run_dir / "checkpoints" / f"{args.algo}_{self.num_timesteps}.zip"
+                        self.model.save(p)
+                        emit(event="checkpoint", path=str(p))
+                    if args.seconds and time.monotonic() - t0 > args.seconds:
+                        return False
+                    return ctl.check()
+
+            model.learn(total_timesteps=args.steps, callback=Cb(), reset_num_timesteps=not args.model)
+            final = run_dir / "checkpoints" / f"{args.algo}_final.zip"
+            model.save(final)
+            emit(event="checkpoint", path=str(final))
+        else:
+            obs, _ = env.reset(seed=args.seed)
+            lstm, start, steps = None, np.ones((1,), dtype=bool), 0
+            while steps < args.steps and ctl.check() and not (args.seconds and time.monotonic() - t0 > args.seconds):
+                if args.algo == "maskable":
+                    action, _ = model.predict(obs, deterministic=True, action_masks=env.action_masks())
+                elif args.algo == "recurrent":
+                    action, lstm = model.predict(obs, state=lstm, episode_start=start, deterministic=True)
+                    start = np.zeros((1,), dtype=bool)
+                else:
+                    action, _ = model.predict(obs, deterministic=True)
+                obs, r, term, trunc, info = env.step(action)
+                steps += 1
+                emit(event="step", steps=steps, action=info["action"], reward=r, components=info["reward_components"],
+                     episode=info.get("episode_stats"), wall=round(time.monotonic() - t0, 1))
+                if term or trunc:
+                    obs, _ = env.reset()
+                    start = np.ones((1,), dtype=bool)
+        emit(event="done", stopped=ctl.stopped.is_set())
+    except Exception as e:  # noqa: BLE001
+        emit(event="error", message=f"{type(e).__name__}: {str(e)[:300]}")
+        return 1
+    finally:
+        release_everything()
+        if env is not None:
+            env.close()
+        if proc is not None:
+            proc.terminate()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
