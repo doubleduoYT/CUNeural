@@ -2,7 +2,8 @@
 
 Uses the existing policy, action space and bridge; never edits the original
 launcher, configuration or game. Manual entry into an expedition replaces
-unreliable menu/HUD matching. F8 authorizes input on the foreground game.
+unreliable menu/HUD matching. Automatically starts when the foreground game
+passes the bridge readiness checks. F8 is not required.
 Pause/Break or Ctrl+Shift+X requests a cooperative stop. No actual game test
 is implied by this module's unit tests.
 """
@@ -143,6 +144,7 @@ def main():
     held = set()
     buttons = set()
     interrupted = False
+    initial_updates = 0
     pg.FAILSAFE = False  # independent foreground/stop guard; release always permitted
     def release():
         for key in tuple(held):
@@ -199,40 +201,43 @@ def main():
         return s
 
     def await_ready():
-        """Wait without injecting inputs; user must press F8 in gameplay."""
+        """Automatic readiness; no key press required and no background input."""
         release()
-        emit(event="phase", phase="manual_ready", message="Enter normal expedition manually, then press F8 while C:U is focused.")
+        emit(event="phase", phase="waiting_for_gameplay", message="Enter a normal expedition. AI starts automatically when ready.")
         end = time.monotonic() + 300
         last_report = 0
-        was_down = down(0x77)
+        last_reason = None
         while time.monotonic() < end:
             if stopped():
                 raise Stopped("stop requested while waiting")
             if proc.poll() is not None:
-                raise RuntimeError("Game exited during startup")
-            pressed = down(0x77)
-            if focused() and pressed and not was_down:
+                raise RuntimeError("Game exited while waiting")
+            reason = None
+            if not focused():
+                reason = "game not foreground; input suspended"
+            elif not calibrated_window():
+                reason = "game client geometry mismatch; use 1024x768 fullscreen at origin (0,0)"
+            else:
                 try:
-                    if not calibrated_window():
-                        raise RuntimeError("Game client must cover primary (0,0,1024,768); set fullscreen and 100% scaling")
+                    state()
+                    gate.hold(.35)
                     s = state()
-                    time.sleep(.35)
-                    if not focused():
-                        raise Interrupted("focus changed during ready check")
-                    s = state()
+                    gate.check()
                     frames = (s.get("since_last") or {}).get("frames")
                     if not valid_number(frames) or frames <= 0:
                         raise RuntimeError("Unity frames did not advance")
                     emit(event="phase", phase="bridge_ready", player_found=True, frames=frames)
                     return s
+                except Stopped:
+                    raise
                 except (RuntimeError, Interrupted) as e:
-                    emit(event="warning", message=str(e) + "; press F8 again after entering gameplay")
-            was_down = pressed
-            if time.monotonic() - last_report >= 10:
-                emit(event="phase", phase="waiting_for_F8", focused=focused())
-                last_report = time.monotonic()
-            time.sleep(.03)
-        raise RuntimeError("Manual ready timeout (300s); no policy input was sent.")
+                    reason = str(e)
+            now = time.monotonic()
+            if reason != last_reason or now - last_report >= 5:
+                emit(event="phase", phase="waiting_for_gameplay", reason=reason)
+                last_reason, last_report = reason, now
+            time.sleep(.2)
+        raise RuntimeError("Ready timeout (300s): " + str(last_reason))
 
     class GuardedSink(WindowsSink):
         def key_down(self, key):
@@ -261,7 +266,7 @@ def main():
 
     try:
         print("Research copy only. Back up saves first. Enter a NORMAL expedition yourself.")
-        print("F8 = authorize AI input/resume. Pause/Break or Ctrl+Shift+X = stop.")
+        print("AI starts/resumes automatically in a ready foreground expedition. Pause/Break or Ctrl+Shift+X = stop.")
         if input("Type YES to launch: ").strip() != "YES":
             return 0
         emit(event="phase", phase="launch")
@@ -376,8 +381,8 @@ def main():
             return obs, info
         env.reset = reset_env
         while not stopped() and not expired() and model.num_timesteps < target:
-            await_ready()
             try:
+                await_ready()
                 if args.mode == "train":
                     model._last_obs = None
                     emit(event="phase", phase="learning", steps=model.num_timesteps)
@@ -395,7 +400,7 @@ def main():
             except Interrupted:
                 interrupted = True
                 release()
-                emit(event="warning", message="Focus interrupted: partial rollout discarded. Return to C:U and press F8 to rebase.")
+                emit(event="warning", message="Focus interrupted: partial rollout discarded. Waiting for C:U to return to foreground; automatic rebase.")
                 # Never carry an old observation across a focus pause.
                 model._last_obs = None
         if args.mode == "train" and model._n_updates > initial_updates:
