@@ -200,6 +200,7 @@ def main():
     from cuneural.depth_frontier import DepthFrontier
     from cuneural.terrain_memory import TerrainMemory, material_map, local_mining_candidates
     from cuneural.structured_survival import StaminaControl, observations, STATE_SIZE, TERRAIN_SIZE, BODY_FIELDS
+    from cuneural.water_safety import WaterSafety, WATER_FIELDS, WATER_FEATURES
     from gymnasium import spaces
     from scripts.run_survival import load_config, make_model
     from stable_baselines3.common.callbacks import BaseCallback
@@ -207,6 +208,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--virtual-focus", action="store_true", help="Opt in to game-input-local focus emulation; real focus measurement unchanged")
     parser.add_argument("--structured-survival", action="store_true", help="Experimental hybrid policy: structured body/terrain observations, stamina/rest control and useful-mining rewards")
+    parser.add_argument("--water-signal", choices=("auto","off",*WATER_FIELDS),default="auto",help="Tentative water candidate mapping; inspect dry/wet samples before relying on it")
     parser.add_argument("--stamina-max", type=float, choices=(1.,100.), default=100., help="Experimental bridge stamina scale; verify on v1.0.1")
     parser.add_argument("--state-json", action="store_true", help="Write the latest allowlisted observation locally, never upload it")
     parser.add_argument("--depth-survival", action="store_true", help="Experimental new depth/terrain observation and expanded controls; requires fresh model")
@@ -266,9 +268,10 @@ def main():
         cfg["actions"]["verified_mouse"].append("right_drag")
         cfg["reward"].setdefault("weights", {}).update(novelty=.04, escape=.12)
         cfg["reward"]["max_step_dist"] = 120.0
-    schema = "structured-v1" if args.structured_survival else "depth-v3"
+    schema = "structured-v2" if args.structured_survival else "depth-v3"
     if args.structured_survival:
         cfg["structured_stamina_max"] = args.stamina_max
+        cfg["structured_water_signal"] = args.water_signal
         cfg["reward"]["weights"]["mining"] = .05
     cfg["episode_steps"] = max(600, args.steps + 512)
     profile = hashlib.sha256(json.dumps({k:v for k,v in cfg.items() if k!="episode_steps"},sort_keys=True).encode()).hexdigest()
@@ -326,6 +329,7 @@ def main():
         if reason:
             raise ExpeditionUnavailable(reason)
         s["source"] = "game"
+        s["bridge_realtime"] = response.get("realtime")
         body_id = s.get("body_id")
         scene = response.get("scene")
         if type(body_id) is int and body_id != 0 and isinstance(scene,str):
@@ -456,7 +460,8 @@ def main():
         latest = {}
         origin = None
         stamina = StaminaControl(args.stamina_max)
-        shaping = {"depth": 0., "escape": 0., "stamina": {}}
+        water = WaterSafety(args.water_signal)
+        shaping = {"depth": 0., "escape": 0., "stamina": {}, "water": {}}
         def local_snapshot():
             if not args.state_json:
                 return
@@ -466,6 +471,8 @@ def main():
                 terrain=latest.get("terrain"),moodles=None,items=None,
                 stamina_fraction=stamina.fraction(latest),rest_latched=stamina.resting,
                 exertion_proxy=stamina.exertion_proxy(latest),
+                water_candidates=latest.get("water_candidates"),water_candidate=water.wet,
+                water_seconds=water.seconds,oxygen_risk=water.oxygen_risk,
                 observed_effort=terrain_memory.export_effort())
             try:
                 tmp=run/"state_latest.tmp"
@@ -500,14 +507,17 @@ def main():
                             mask[offsets[5]+index] = False
                 if args.structured_survival:
                     local_targets = bool(candidates) if navigation and material_map(latest) else None
-                    mask = stamina.mask(mask,self.action_cfg,latest,local_targets)
+                    if water.wet is True or water.oxygen_risk:
+                        mask = water.mask(mask,mask,self.action_cfg,latest)
+                    else:
+                        mask = stamina.mask(mask,self.action_cfg,latest,local_targets)
                 return mask
             def __init__(self, *a, **kw):
                 super().__init__(*a, **kw)
                 n, h, w = self.observation_space.shape
                 self.image_space = spaces.Box(0, 255, (n+3,h,w), dtype=np.uint8)
                 self.observation_space = (spaces.Dict({"image":self.image_space,
-                    "state":spaces.Box(-1.,1.,(STATE_SIZE,),dtype=np.float32),
+                    "state":spaces.Box(-1.,1.,(STATE_SIZE+WATER_FEATURES,),dtype=np.float32),
                     "terrain":spaces.Box(0.,1.,(TERRAIN_SIZE,),dtype=np.float32)})
                     if args.structured_survival else self.image_space)
             def _observe(self, frame):
@@ -541,7 +551,7 @@ def main():
                 image=np.concatenate((pixels,extra),axis=0)
                 if args.structured_survival:
                     state_vec,terrain_vec=observations(latest,terrain_memory,stamina,origin)
-                    return {"image":image,"state":state_vec,"terrain":terrain_vec}
+                    return {"image":image,"state":np.concatenate((state_vec,water.features())),"terrain":terrain_vec}
                 return image
             def step(self, action):
                 obs, reward, term, trunc, info = super().step(action)
@@ -550,8 +560,13 @@ def main():
                     if args.structured_survival:
                         feedback=shaping["stamina"]
                         comp=info["reward_components"]
-                        comp.update(stamina=feedback["stamina_reward"],exertion=feedback["exertion_cost"])
-                        if feedback["resting"]:
+                        hazard=shaping["water"]
+                        comp.update(stamina=feedback["stamina_reward"],exertion=feedback["exertion_cost"],
+                            water=hazard["water_cost"],oxygen=hazard["oxygen_cost"])
+                        if hazard["water_before"] is True or hazard["water_after"] is True:
+                            # Survival takes precedence over depth or mining while wet.
+                            comp["depth"]=comp["mining"]=0.
+                        if feedback["resting"] and hazard["water_before"] is not True and not hazard["oxygen_risk"]:
                             comp["stall"]=0.
                         reward=float(np.clip(sum(comp.values()),-1,1))
                     else:
@@ -576,6 +591,9 @@ def main():
                 if args.structured_survival:
                     origin=(last["pos_x"],last["pos_y"])
                     stamina.observe(last)
+                    water.observe(last)
+                    emit(event="water_signal_ready",candidate=water.wet,signal=args.water_signal,
+                        available=[k for k,v in (last.get("water_candidates") or {}).items() if type(v) is bool],verified=False)
                     emit(event="structured_ready",stamina_raw=last.get("stamina"),
                         stamina_fraction=stamina.fraction(last),stamina_max=args.stamina_max,
                         observed_body_fields=[k for k in BODY_FIELDS if last.get(k) is not None],
@@ -605,6 +623,9 @@ def main():
                      dy=round(after["pos_y"]-prior["pos_y"], 4))
             if result["frame"] <= last_frame:
                 raise RuntimeError("Game frame stalled")
+            if args.structured_survival and math.hypot(after["pos_x"]-prior["pos_x"], after["pos_y"]-prior["pos_y"])>120:
+                emit(event="discontinuity",message="Transition excluded; restart from latest completed checkpoint.")
+                raise ExpeditionUnavailable("Position discontinuity exceeds 120 world units.")
             if result.get("active_frames") == 0:
                 raise RuntimeError("No active game frames during action; no transition recorded. Restart in a stable expedition.")
             if not args.all_actions and d.move != "none" and (result.get("key_reads", 0) + result.get("axis_reads", 0)) <= 0:
@@ -619,7 +640,12 @@ def main():
                 if args.structured_survival:
                     feedback=stamina.feedback(prior,after,d,removed,was_trapped)
                     shaping["stamina"]=feedback
+                    ta,tb=prior.get("bridge_realtime"),after.get("bridge_realtime")
+                    elapsed=tb-ta if type(ta) in (float,int) and type(tb) in (float,int) else seconds
+                    hazard=water.feedback(prior,after,d,elapsed)
+                    shaping["water"]=hazard
                     after["terrain_removed_delta"]=feedback["mining_credit"]
+                    emit(event="water_progress",**hazard)
                     emit(event="survival_progress",exertion_proxy=stamina.exertion_proxy(after),**feedback)
                     local_snapshot()
                 emit(event="terrain_progress", depth_reward=shaping["depth"], escape_reward=shaping["escape"], **details)
