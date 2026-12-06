@@ -151,3 +151,16 @@ def test_navigation_empty_grid_falls_back_to_ordinary_aim():
     from cuneural.terrain_memory import local_mining_candidates
     cfg=ActionConfig(aim_grid=7)
     assert local_mining_candidates(state(grid=[[0]*9 for _ in range(9)]),cfg)==[]
+
+
+def test_effort_checkpoint_roundtrip_and_identity_change():
+    t=TerrainMemory()
+    t.load_effort({"1":[2,4,3],"2":[None,False,-1],"bad":[5],"0":[7]})
+    idle=SimpleNamespace(move="none",jump=False,mouse="none")
+    a=state()
+    t.update(a,a,idle,{})
+    assert t.effort=={1:3}
+    assert t.export_effort()=={"1":[2,4,3]}
+    b=state(identity=("game",2))
+    t.update(b,b,idle,{})
+    assert t.export_effort()=={}
