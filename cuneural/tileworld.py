@@ -25,6 +25,7 @@ import numpy as np
 AIR, DIRT, ROCK = 0, 1, 2
 COLORS = {AIR: (30, 22, 18), DIRT: (40, 90, 140), ROCK: (110, 110, 110)}  # BGR
 PLAYER = (60, 220, 250)
+_PALETTE = np.array([COLORS[AIR], COLORS[DIRT], COLORS[ROCK]], dtype=np.uint8)
 
 
 @dataclass
@@ -175,14 +176,14 @@ class TileWorld:
     def frame(self) -> np.ndarray:
         c = self.cfg
         half = c.view // 2
-        out = np.empty((c.view, c.view, 3), dtype=np.uint8)
-        for j in range(c.view):
-            for i in range(c.view):
-                x, y = self.px - half + i, self.py - half + j
-                v = self.grid[y, x] if 0 <= x < c.width and 0 <= y < c.height else ROCK
-                out[j, i] = COLORS[int(v)]
-                if v == DIRT and (x, y) in self.damage:
-                    out[j, i] = (20, 60, 100)
+        padded = np.full((c.height + 2 * half, c.width + 2 * half), ROCK, dtype=np.int8)
+        padded[half:half + c.height, half:half + c.width] = self.grid
+        win = padded[self.py:self.py + c.view, self.px:self.px + c.view]
+        out = _PALETTE[win]
+        for (x, y) in self.damage:
+            i, j = x - self.px + half, y - self.py + half
+            if 0 <= i < c.view and 0 <= j < c.view and win[j, i] == DIRT:
+                out[j, i] = (20, 60, 100)
         out[half, half] = PLAYER
         if self.cursor is not None:
             cx, cy = half + self.cursor[0], half + self.cursor[1]

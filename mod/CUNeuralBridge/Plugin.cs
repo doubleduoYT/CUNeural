@@ -72,6 +72,8 @@ namespace CUNeural.Bridge
             _mainThreadId = Thread.CurrentThread.ManagedThreadId;
             var trace = Environment.GetEnvironmentVariable("CUNEURAL_TRACE");
             if (!string.IsNullOrEmpty(trace) && trace != "off") InstallTrace(trace);
+            int bw;
+            if (int.TryParse(Environment.GetEnvironmentVariable("CUNEURAL_BLOCK_WINDOW") ?? "", out bw)) BlockWindow = Math.Max(1, Math.Min(12, bw));
             InstallBlockHooks();
             _running = true;
             _server = new Thread(Serve) { IsBackground = true, Name = "CUNeuralBridge" };
@@ -198,7 +200,8 @@ namespace CUNeural.Bridge
             return true;
         }
 
-        const int BlockWindow = 4;  // (2*4+1)^2 = 81 blocks around the player
+        // Half-size of the occupancy window (default 4 -> 9x9); CUNEURAL_BLOCK_WINDOW=1..12 for probes.
+        static int BlockWindow = 4;
 
         void Terrain(StringBuilder sb, Vector3 player, Vector3? cursor)
         {

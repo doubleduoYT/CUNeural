@@ -8,8 +8,14 @@ name: bridge-windows
 on:
   push:
     branches: [claude/survival-upgrade]
-    paths: [.github/workflows/bridge-windows.yml, mod/**, scripts/windows_*_probe.py, scripts/encrypt_private.sh, scripts/run_survival.py, cuneural/survival_env.py, cuneural/launcher.py, windows/**]
+    paths: [.github/workflows/bridge-windows.yml, mod/**, scripts/windows_*_probe.py, configs/cu-1.0.1-windows-survival.json, scripts/encrypt_private.sh, scripts/run_survival.py, cuneural/survival_env.py, cuneural/launcher.py, windows/**]
   workflow_dispatch:
+    inputs:
+      probe:
+        description: Which scripted verification to run
+        type: choice
+        options: [mobility, controls, both, none]
+        default: mobility
 
 permissions:
   contents: read
@@ -81,6 +87,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Get-Item "$env:CU_GAME_DIR\BepInEx\plugins\CUNeuralBridge.dll" | Format-List Name, Length
       - name: Private full type/field recon (names only; encrypted, never printed)
+        if: contains(fromJSON('["controls","both"]'), inputs.probe)
         shell: bash
         run: |
           mkdir -p runs/winbridge/private
@@ -88,10 +95,18 @@ jobs:
             --out runs/winbridge/private/recon_all.json > /dev/null
           python -c "import json;r=json.load(open('runs/winbridge/private/recon_all.json'));print('types listed:', sum(len(a.get('matches',[])) for a in r['scanned']))"
       - name: Controls probe on a real expedition (scripted inputs; redacted)
+        if: contains(fromJSON('["controls","both"]'), inputs.probe)
         timeout-minutes: 15
         env:
           CUNEURAL_WATCH: Body,Limb,PlayerCamera,PreRunScript,TutorialHandler,Item
         run: python scripts/windows_controls_probe.py --game "$env:CU_GAME_DIR\CasualtiesUnknown.exe" --out runs/winbridge
+      - name: Mobility probe from the starting pod (scripted inputs; redacted)
+        if: (success() || failure()) && (github.event_name != 'workflow_dispatch' || contains(fromJSON('["mobility","both"]'), inputs.probe))
+        timeout-minutes: 12
+        env:
+          CUNEURAL_WATCH: Body,Limb,PlayerCamera,PreRunScript,TutorialHandler
+          CUNEURAL_BLOCK_WINDOW: "10"
+        run: python scripts/windows_mobility_probe.py --game "$env:CU_GAME_DIR\CasualtiesUnknown.exe" --out runs/winbridge/mobility
       - name: Launcher GUI smoke (window opens and closes)
         if: success() || failure()
         timeout-minutes: 3
@@ -137,7 +152,7 @@ jobs:
           f="$CU_GAME_DIR/BepInEx/LogOutput.log"
           [ -f "$f" ] || { echo "no BepInEx log"; exit 0; }
           echo "lines: $(wc -l < "$f"), unity-log lines: $(grep -c 'Unity Log' "$f" || true)"
-          grep -E '^\[[A-Za-z]+ *: *(BepInEx|Preloader|CUNeural Bridge|HarmonyX)\]' "$f" | grep -v -E 'STALL|terrain' | tail -n 30
+          grep -E '^\[[A-Za-z]+ *: *(BepInEx|Preloader|CUNeural Bridge)\] *(BepInEx [0-9]|Chainloader|CUNeural bridge starting|bridge component destroyed|Loading \[CUNeural)' "$f" | tail -n 15
           mkdir -p runs/winbridge/private && cp "$f" runs/winbridge/private/bepinex.log
       - name: Encrypt private diagnostics
         if: always()
@@ -152,6 +167,7 @@ jobs:
           name: bridge-windows-${{ github.run_id }}
           path: |
             runs/winbridge/report.json
+            runs/winbridge/mobility/report.json
             runs/winbridge/private_diagnostics.tgz.enc
             runs/winbridge/private_diagnostics.key.enc
             runs/winbridge/survival/checkpoints/*.zip
