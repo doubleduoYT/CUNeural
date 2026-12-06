@@ -1,8 +1,11 @@
-{"arms": ["random", "ppo", "maskable", "maskable_rnd", "recurrent", "recurrent_masked", "recurrent_dynmask"],
- "seeds": [0, 1, 2],
- "steps": 10000000,
- "max_minutes": 300,
- "resume_run_id": "47652600159",
- "replay": 0.25,
- "max_parallel": 20,
- "note": "phase 2: every arm continues from phase-1 checkpoints (run 47652600159) on the 7-level curriculum (adds the climb-and-mine level 6 and mixed level 7); recurrent_dynmask starts fresh (no phase-1 checkpoint) and is compared at equal step counts. Labelled mock video per arm. Queued behind phase 1 by the concurrency group. Regression guard on for every arm: 5 consecutive evaluations with nothing left/mined at a level -> drop one level (phase 1 had 7/15 runs collapse)."}
+{
+  "arms": ["recurrent", "recurrent_masked", "recurrent_dynmask", "maskable_rnd"],
+  "seeds": [0, 1, 2],
+  "steps": 10000000,
+  "max_minutes": 300,
+  "resume_run_id": "47684121229",
+  "replay": 0.25,
+  "max_parallel": 20,
+  "stuck_after": 0,
+  "note": "Phase 3 (mock only): time-boxed arms of phase 2 continue to the same 10M-step budget as ppo/maskable, same protocol (stuck_after stays 0 so all arms are compared under one rule). Time-boxed arms now also get the all-level evaluation."
+}
