@@ -123,3 +123,11 @@ def test_fall_then_recovery_cannot_be_farmed():
     down = r.step(st(0.5, consciousness=2))[1]["vitals"]
     up = sum(r.step(st(0.5, consciousness=c))[1]["vitals"] for c in (30, 60, 100))
     assert down < 0 and up == 0
+
+
+def test_teleport_reanchor_keeps_novelty_alive():
+    r = make(cell_w=1.0, teleport="reanchor")
+    r.reset(st(0.5))
+    assert r.step(st(500.0))[2]["valid"] is False
+    assert r.step(st(501.5), "right")[1]["novelty"] > 0
+    assert r.stats["teleports"] == 1

@@ -132,18 +132,20 @@ jobs:
             --game "$CU_GAME_DIR/CasualtiesUnknown.exe" --run-dir runs/winbridge/survival < /dev/null \
             | python -c "
           import json, sys, collections
-          n, acts, comps, last = 0, collections.Counter(), collections.Counter(), None
+          n, acts, comps, last, stats = 0, collections.Counter(), collections.Counter(), None, None
           for line in sys.stdin:
               try: ev = json.loads(line)
               except ValueError: continue
               if ev.get('event') == 'step':
                   n += 1; acts[ev['action']] += 1
+                  if ev.get('stats'): stats = ev['stats']
                   for k, v in (ev.get('components') or {}).items(): comps[k] += v
               else:
                   print(json.dumps(ev)[:300])
               last = ev
           print('step events:', n, 'top actions:', acts.most_common(6))
           print('reward component sums:', {k: round(v, 3) for k, v in comps.items()})
+          print('last episode stats (cumulative):', stats)
           "
       - name: BepInEx log (loader/plugin lines only)
         if: always()

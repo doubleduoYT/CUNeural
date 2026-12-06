@@ -59,6 +59,7 @@ class RewardConfig:
     wall_push_after: int = 3               # consecutive blocked move steps before penalty
     min_move: float = 0.05                 # |dx| below this while moving = blocked
     max_step_dist: float = 40.0            # larger jumps are treated as teleports (invalid)
+    teleport: str = "latch"                # "latch": invalid until reset; "reanchor": skip that step only
     mining_cap: int = 50
     dig_cap: int = 40                      # steps of dig shaping per episode
     fall_drop: float = 12.0
@@ -145,6 +146,12 @@ class SurvivalReward:
             dx = x - self.prev["pos_x"]
             dy = (state.get("pos_y") or 0) - (self.prev.get("pos_y") or 0) if self.enabled("pos_y") else 0.0
             if math.hypot(dx, dy) > self.c.max_step_dist:
+                self.stats["teleports"] = self.stats.get("teleports", 0) + 1
+                if self.c.teleport == "reanchor":
+                    self.stats["invalid"] += 1
+                    info.update(valid=False, reason="teleport: re-anchored")
+                    self.prev = state
+                    return self._total(comp), comp, info
                 self.invalid_latched = True
         else:
             dx = 0.0
