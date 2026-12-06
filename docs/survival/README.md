@@ -35,9 +35,10 @@ Mock (any OS): `python scripts/train_survival.py --config configs/mock-survival.
 
 ## What is NOT done / not verified (honest list)
 
-* Mining on the real game: block hooks and block lookup work; whether holding the
-  left button on an adjacent block removes it is being tested. The mining head
-  stays masked in the game config until then.
+* Mining on the real game: the **control** is verified (left button held on an
+  aimed adjacent block removes it, 3/3 scripted trials) and enabled in the game
+  config; the precise removal counter used for the mining **reward** is still being
+  verified, so the mining reward stays off for the game. Nothing has been learned yet.
 * Open-floor jump (unknown condition), death (not observable in Basic Training),
   vitals rewards (need controlled tests), UI panel use (open/closed state unread).
 * No trained policy beats the random reference on the mock yet at 30k steps.

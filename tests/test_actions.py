@@ -99,3 +99,10 @@ def test_maskable_ppo_respects_mask():
 
     model = MaskablePPO("MlpPolicy", Tiny(), n_steps=32, batch_size=32, n_epochs=1, seed=0, device="cpu")
     model.learn(64)
+
+
+def test_separate_vertical_aim_span():
+    cfg = ActionConfig.from_dict({"aim_grid": 7, "aim_span": 0.0227, "aim_span_y": 0.0303,
+                                  "verified_mouse": ["none", "left_hold"], "aim_enabled": True})
+    corner = decode([0, 0, 0, 1, 0, 0], cfg).aim   # first cell: top-left
+    assert abs(corner[0] + 0.0227) < 1e-9 and abs(corner[1] + 0.0303) < 1e-9

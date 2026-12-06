@@ -232,6 +232,7 @@ def main():
                  solid_near=[ta.get("solid_near"), tb.get("solid_near")],
                  damage_calls=(tb.get("damage_calls_total") or 0) - (ta.get("damage_calls_total") or 0),
                  set_calls=(tb.get("set_calls_total") or 0) - (ta.get("set_calls_total") or 0),
+                 removed=(tb.get("removed_total") or 0) - (ta.get("removed_total") or 0),
                  dx=round((s1.get("pos_x") or 0) - (s0.get("pos_x") or 0), 3),
                  dy=round((s1.get("pos_y") or 0) - (s0.get("pos_y") or 0), 3))
         trial("rmb_hold_right", hold_mouse("right", 3.0), aim_px=(px_per_unit, 0))

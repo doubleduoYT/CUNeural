@@ -33,7 +33,9 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install Python deps
-        run: python -m pip install -q numpy mss pyautogui gdown pillow "opencv-python-headless>=4.10,<5" dnfile
+        run: |
+          python -m pip install -q --index-url https://download.pytorch.org/whl/cpu torch==2.7.1
+          python -m pip install -q -r requirements.txt pillow dnfile
       - name: Fetch private game (secret URL, sha256-verified, outside the workspace)
         shell: bash
         env:

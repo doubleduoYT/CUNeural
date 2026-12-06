@@ -100,7 +100,7 @@ namespace CUNeural.Bridge
         // Counts calls of the world's block damage / block set methods (postfix, any overload)
         // and probes the block grid around the player. Values are counts only; which call means
         // "a block was mined" is decided by recorded tests, not here.
-        static int _blockDamageCalls, _blockSetCalls, _blockDamageTotal, _blockSetTotal;
+        static int _blockDamageCalls, _blockSetCalls, _blockDamageTotal, _blockSetTotal, _blockRemoved, _blockRemovedTotal;
         Type _worldT;
         MethodInfo _toBlock, _getBlock;
         string _blockApi = "none";
@@ -140,7 +140,13 @@ namespace CUNeural.Bridge
         }
 
         static void CountDamage() { _blockDamageCalls++; _blockDamageTotal++; }
-        static void CountSet() { _blockSetCalls++; _blockSetTotal++; }
+        // A set call whose block id argument is 0 turns a cell into air (removal); placing is non-zero.
+        static void CountSet(object[] __args)
+        {
+            _blockSetCalls++; _blockSetTotal++;
+            if (__args != null && __args.Length > 0 && __args[__args.Length - 1] is ushort && (ushort)__args[__args.Length - 1] == 0)
+            { _blockRemoved++; _blockRemovedTotal++; }
+        }
 
         static int Coord(object v, string axis)
         {
@@ -198,7 +204,8 @@ namespace CUNeural.Bridge
         {
             sb.Append(",\"terrain\":{\"api\":").Append(Json.Str(_blockApi))
               .Append(",\"damage_calls_total\":").Append(_blockDamageTotal)
-              .Append(",\"set_calls_total\":").Append(_blockSetTotal);
+              .Append(",\"set_calls_total\":").Append(_blockSetTotal)
+              .Append(",\"removed_total\":").Append(_blockRemovedTotal);
             var worlds = _worldT == null ? new UnityEngine.Object[0] : UnityEngine.Object.FindObjectsOfType(_worldT);
             int px, py;
             if (worlds.Length == 1 && _getBlock != null && BlockAt(worlds[0], player, out px, out py))
@@ -616,6 +623,7 @@ namespace CUNeural.Bridge
                   .Append(",\"airborne_frames\":").Append(_accAirFrames)
                   .Append(",\"block_damage_calls\":").Append(_blockDamageCalls)
                   .Append(",\"block_set_calls\":").Append(_blockSetCalls)
+                  .Append(",\"blocks_removed\":").Append(_blockRemoved)
                   .Append(",\"max_rise\":").Append(_accInit ? Json.Num(_accMaxY - _accStartY) : "null")
                   .Append(",\"max_drop\":").Append(_accInit ? Json.Num(_accStartY - _accMinY) : "null")
                   .Append(",\"legacy_input\":").Append(_legacyInputBroken ? "null" : "{\"space\":" + _keyFrames[0] + ",\"w\":" + _keyFrames[1]
@@ -624,7 +632,7 @@ namespace CUNeural.Bridge
                 for (int i = 0; i < _keyFrames.Length; i++) _keyFrames[i] = 0;
                 _accInit = false;
                 _accFrames = _accAirFrames = 0;
-                _blockDamageCalls = _blockSetCalls = 0;
+                _blockDamageCalls = _blockSetCalls = _blockRemoved = 0;
             }
             sb.Append("}");
         }

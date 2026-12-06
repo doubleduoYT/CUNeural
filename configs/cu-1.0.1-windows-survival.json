@@ -1,5 +1,5 @@
 {
-  "_comment": "Real game (research copy with the bridge mod). Only verified controls/signals are enabled; see docs/bridge/signals.md.",
+  "_comment": "Real game (research copy with the bridge mod). Only verified controls/signals are enabled; see docs/bridge/signals.md. Mining control (left_hold on an aimed adjacent block) verified in run 47607608907; aim grid step ~1 block at 1024x768.",
   "backend": "game",
   "vision_from": "cu-1.0.1-windows-exploration.json",
   "vision_overrides": {
@@ -12,11 +12,11 @@
   "actions": {
     "hold_ticks": [
       1,
-      2,
-      4
+      4,
+      16
     ],
-    "aim_grid": 5,
-    "aim_span": 0.03,
+    "aim_grid": 7,
+    "aim_span": 0.0227,
     "keys": [
       "tab",
       "r",
@@ -29,10 +29,12 @@
     ],
     "verified_jump": false,
     "verified_mouse": [
-      "none"
+      "none",
+      "left_hold"
     ],
     "verified_keys": [],
-    "aim_enabled": false
+    "aim_enabled": true,
+    "aim_span_y": 0.0303
   },
   "reward": {
     "verified": [

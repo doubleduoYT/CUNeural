@@ -43,6 +43,7 @@ class ActionConfig:
     hold_ticks: Sequence[int] = (1, 2, 4)
     aim_grid: int = 5                       # odd; cells per side, centred on the player
     aim_span: float = 0.30                  # half-width of the grid, as a fraction of the region width
+    aim_span_y: Optional[float] = None      # half-height as a fraction of the region height (default: aim_span)
     keys: Sequence[str] = ("tab", "e", "q", "c", "r", "esc")
     move_keys: dict = field(default_factory=lambda: {"left": "a", "right": "d"})
     jump_key: str = "space"
@@ -63,8 +64,9 @@ class ActionConfig:
     def validate(self) -> None:
         if self.aim_grid < 1 or self.aim_grid % 2 == 0:
             raise ValueError("aim_grid must be a positive odd number")
-        if not 0 < self.aim_span <= 0.5:
-            raise ValueError("aim_span must be in (0, 0.5]")
+        for span in (self.aim_span, self.aim_span if self.aim_span_y is None else self.aim_span_y):
+            if not 0 < span <= 0.5:
+                raise ValueError("aim spans must be in (0, 0.5]")
         if not self.hold_ticks or min(self.hold_ticks) < 1:
             raise ValueError("hold_ticks must be positive")
         for m in self.verified_mouse:
@@ -120,8 +122,10 @@ def decode(action: Sequence[int], cfg: ActionConfig) -> Decoded:
         i = a[3] - 1
         g = cfg.aim_grid
         r, c = divmod(i, g)
-        step = cfg.aim_span / (g // 2) if g > 1 else 0.0
-        aim = ((c - g // 2) * step, (r - g // 2) * step)
+        half = g // 2
+        sx = cfg.aim_span / half if half else 0.0
+        sy = (cfg.aim_span if cfg.aim_span_y is None else cfg.aim_span_y) / half if half else 0.0
+        aim = ((c - half) * sx, (r - half) * sy)
     return Decoded(MOVES[a[0]], bool(a[1]), cfg.hold_ticks[a[2]], aim, MOUSE[a[4]],
                    cfg.keys[a[5] - 1] if a[5] > 0 else None)
 

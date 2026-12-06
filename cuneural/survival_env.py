@@ -46,8 +46,9 @@ class GameBackend:
         self.player_screen = s.get("player_screen")
         s["source"] = "game"
         since = s.get("since_last") or {}
-        # Mining signal is derived here only once the bridge counter is verified (see signals.md).
-        s.setdefault("terrain_removed_delta", since.get("block_set_calls"))
+        # Mining signal: blocks turned into air since the last state (bridge counter). It only
+        # pays once "terrain_removed" is in the config's verified list (see signals.md).
+        s.setdefault("terrain_removed_delta", since.get("blocks_removed"))
         return s
 
     def reset(self, rng):
