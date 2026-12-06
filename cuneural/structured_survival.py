@@ -40,7 +40,8 @@ class StaminaControl:
         self.rest_steps=0
 
     def fraction(self,s):
-        v=number(s.get("stamina"))
+        raw=s.get("stamina")
+        v=number(raw) if type(raw) in (int,float) else None
         if v is None or not 0<=v<=self.maximum:
             return None
         return v/self.maximum
@@ -94,8 +95,8 @@ class StaminaControl:
         idle=(action.move=="none" and not action.jump and action.mouse=="none" and action.key is None)
         mining=action.mouse in ("left_hold","left_click")
         low=a is not None and a<.70
-        resting=self.resting and idle and before.get("grounded") is True
-        if resting:
+        resting=low and idle and before.get("grounded") is True
+        if self.resting and resting:
             self.rest_steps+=1
         # Symmetric bounded potential difference: draining then restoring the
         # same stamina cannot repeatedly produce net positive reward.
@@ -149,5 +150,5 @@ def observations(state,terrain_memory,controller,origin=None):
                 continue
             effort=terrain_memory.effort.get(mat)
             count=len(terrain_memory.effort_samples.get(mat,()))
-            t.extend((min(1.,mat/65535.),1.,0. if effort is None else min(1.,math.log1p(effort)/12.),min(1.,count/12.)))
+            t.extend((min(1.,math.log1p(mat)/12.),1.,0. if effort is None else min(1.,math.log1p(effort)/12.),min(1.,count/12.)))
     return np.asarray(v,dtype=np.float32),np.asarray(t,dtype=np.float32)
