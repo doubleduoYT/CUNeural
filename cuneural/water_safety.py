@@ -9,7 +9,7 @@ import numpy as np
 
 WATER_FIELDS = tuple(f"{part}.{name}" for part in ("body","head") for name in
                      ("inWater","isInWater","underwater","underWater","submerged","isSubmerged"))
-WATER_FEATURES = 8
+WATER_FEATURES = 14
 
 
 def num(x):
@@ -26,6 +26,7 @@ class WaterSafety:
         self.oxygen_risk=False
         self.oxygen_delta=None
         self.stalled=0
+        self.health_deltas=[None,None,None]
 
     def read(self,state):
         candidates=state.get("water_candidates")
@@ -94,7 +95,16 @@ class WaterSafety:
         oa,ob=num(before.get("blood_oxygen")),num(after.get("blood_oxygen"))
         self.oxygen_delta=None if oa is None or ob is None or oa<0 or ob<0 else (ob-oa)/max(abs(oa),abs(ob),1e-6)
         # Recovery clears risk; unknown leaves it conservative for one step.
-        self.oxygen_risk=self.oxygen_delta is not None and self.oxygen_delta<-.02
+        if self.oxygen_delta is not None:
+            self.oxygen_risk=(self.oxygen_delta<-.02 or
+                              (self.oxygen_risk and self.oxygen_delta<=0))
+        # Relative changes avoid guessing absolute scales. These signals are
+        # observational proxies, not a diagnosis of injury or death.
+        self.health_deltas=[]
+        for key in ("consciousness","brain_health","blood_volume"):
+            u,v=num(before.get(key)),num(after.get(key))
+            self.health_deltas.append(None if u is None or v is None or u<0 or v<0 else
+                                      (v-u)/max(abs(u),abs(v),1e-6))
         x,y=num(after.get("pos_x")),num(after.get("pos_y"))
         px,py=num(before.get("pos_x")),num(before.get("pos_y"))
         moved=None if None in (x,y,px,py) else math.hypot(x-px,y-py)
@@ -105,14 +115,21 @@ class WaterSafety:
         # No entry/exit bonus: cycling in and out cannot farm rewards.
         wet_cost=-min(.35,.035*elapsed*(1+min(4.,self.seconds/5.))) if a is True or b is True else 0.
         oxygen_cost=0. if self.oxygen_delta is None else min(0.,max(-.30,self.oxygen_delta*1.5))
+        injury_cost=max(-.35,sum(min(0.,v)*.5 for v in self.health_deltas if v is not None))
+        drop=num((after.get("since_last") or {}).get("max_drop"))
+        fall_cost=0. if drop is None else -min(.20,max(0.,drop-12.)*.01)
         self.wet=b
         return {"water_before":a,"water_after":b,"water_seconds":self.seconds,
                 "water_stall":self.stalled,"oxygen_delta":self.oxygen_delta,
-                "oxygen_risk":self.oxygen_risk,"water_cost":wet_cost,"oxygen_cost":oxygen_cost}
+                "oxygen_risk":self.oxygen_risk,"water_cost":wet_cost,"oxygen_cost":oxygen_cost,
+                "injury_cost":injury_cost,"fall_cost":fall_cost}
 
     def features(self):
+        extra=[]
+        for v in self.health_deltas:
+            extra.extend((0. if v is None else max(-1.,min(1.,v)),float(v is not None)))
         return np.asarray((float(self.wet is True),float(self.wet is not None),
             min(1.,self.seconds/30.),float(self.oxygen_risk),
             0. if self.oxygen_delta is None else max(-1.,min(1.,self.oxygen_delta)),
             float(self.oxygen_delta is not None),min(1.,self.stalled/12.),
-            float(self.signal!="off")),dtype=np.float32)
+            float(self.signal!="off"),*extra),dtype=np.float32)
