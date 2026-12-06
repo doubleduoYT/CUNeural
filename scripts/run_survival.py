@@ -168,6 +168,7 @@ def main():
                     if self.num_timesteps % 20 == 0 or "episode_stats" in info:
                         emit(event="step", steps=self.num_timesteps, action=info.get("action"),
                              reward=float(self.locals["rewards"][0]), components=info.get("reward_components"),
+                             stats=info.get("stats"),
                              episode=info.get("episode_stats"), wall=round(time.monotonic() - t0, 1))
                     if self.num_timesteps % args.checkpoint_every == 0:
                         p = run_dir / "checkpoints" / f"{args.algo}_{self.num_timesteps}.zip"
@@ -195,6 +196,7 @@ def main():
                 obs, r, term, trunc, info = env.step(action)
                 steps += 1
                 emit(event="step", steps=steps, action=info["action"], reward=r, components=info["reward_components"],
+                     stats=info.get("stats"),
                      episode=info.get("episode_stats"), wall=round(time.monotonic() - t0, 1))
                 if term or trunc:
                     obs, _ = env.reset()

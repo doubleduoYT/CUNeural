@@ -136,6 +136,7 @@ class SurvivalEnv(gym.Env):
         terminated = bool(rinfo.get("terminal"))
         truncated = self.steps >= self.episode_steps and not terminated
         info = {"action": d.name(), "reward_components": comp, "reward_valid": rinfo["valid"],
+                "stats": dict(self.reward.stats),
                 "disabled_terms": rinfo["disabled"], "source": state.get("source"),
                 "masked_refusals": self.masked_refusals}
         truth = state.get("mock_truth")

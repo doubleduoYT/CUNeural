@@ -115,3 +115,11 @@ def test_dig_shaping_gated_and_capped():
     r = make(cell_w=1.0, dig_cap=2, verified=["pos_x", "block_damage"])
     r.reset(st(0.5))
     assert [r.step(s)[1]["dig"] for _ in range(3)] == [0.01, 0.01, 0.0]
+
+
+def test_fall_then_recovery_cannot_be_farmed():
+    r = make(cell_w=1.0, verified=["pos_x", "consciousness"], vitals_step_cap=20.0)
+    r.reset(st(0.5, consciousness=100))
+    down = r.step(st(0.5, consciousness=2))[1]["vitals"]
+    up = sum(r.step(st(0.5, consciousness=c))[1]["vitals"] for c in (30, 60, 100))
+    assert down < 0 and up == 0

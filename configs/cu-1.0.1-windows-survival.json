@@ -1,5 +1,5 @@
 {
-  "_comment": "Real game (research copy with the bridge mod). Only verified controls/signals are enabled; see docs/bridge/signals.md. Mining control (left_hold on an aimed adjacent block) verified in run 47607608907; aim grid step ~1 block at 1024x768. Removal counter (terrain_removed) verified in run 47608046608.",
+  "_comment": "Real game (research copy with the bridge mod). Only verified controls/signals are enabled; see docs/bridge/signals.md. Mining control (left_hold on an aimed adjacent block) verified in run 47607608907; aim grid step ~1 block at 1024x768. Removal counter (terrain_removed) verified in run 47608046608. Open-floor jump (space held >=0.4 s) and fall injury (11-block drop: consciousness 100->1.4) verified in run 47611090395.",
   "backend": "game",
   "vision_from": "cu-1.0.1-windows-exploration.json",
   "vision_overrides": {
@@ -27,7 +27,7 @@
       "left",
       "right"
     ],
-    "verified_jump": false,
+    "verified_jump": true,
     "verified_mouse": [
       "none",
       "left_hold"
@@ -40,7 +40,10 @@
     "verified": [
       "pos_x",
       "pos_y",
-      "terrain_removed"
+      "terrain_removed",
+      "max_drop",
+      "fall_damage",
+      "consciousness"
     ],
     "cell_w": 6.0,
     "cell_h": 4.0,
@@ -51,7 +54,11 @@
     "max_step_dist": 40.0,
     "mining_cap": 30,
     "weights": {
-      "mining": 0.3
-    }
+      "mining": 0.3,
+      "fall": -0.5,
+      "vitals": 0.05
+    },
+    "fall_drop": 8.0,
+    "vitals_step_cap": 20.0
   }
 }

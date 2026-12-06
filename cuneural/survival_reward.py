@@ -63,6 +63,7 @@ class RewardConfig:
     dig_cap: int = 40                      # steps of dig shaping per episode
     fall_drop: float = 12.0
     vitals_step_cap: float = 0.2
+    vitals_reward_recovery: bool = False   # False: only deterioration counts (natural recovery cannot be farmed)
     weights: RewardWeights = field(default_factory=RewardWeights)
     verified: frozenset = frozenset({"pos_x"})
 
@@ -220,7 +221,10 @@ class SurvivalReward:
                 continue
             a, b = self.prev.get(sig), s.get(sig)
             if _finite(a) and _finite(b):
-                total += sign * (b - a)
+                delta = sign * (b - a)
+                if delta > 0 and not self.c.vitals_reward_recovery:
+                    continue
+                total += delta
         cap = self.c.vitals_step_cap
         return self.c.weights.vitals * max(-cap, min(cap, total))
 

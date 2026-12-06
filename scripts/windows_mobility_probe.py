@@ -121,17 +121,94 @@ def main():
              solid_near=(st.get("terrain") or {}).get("solid_near"))
         shot("start")
 
-        # 1) open-floor jump variants (wherever the player stands at the start)
-        for name, keys, sec in (("jump_tap", ["space"], 0.1), ("jump_hold_0.4", ["space"], 0.4),
-                                ("jump_hold_1.0", ["space"], 1.0), ("w_hold_0.4", ["w"], 0.4),
-                                ("right_space_1.0", ["d", "space"], 1.0), ("left_space_1.0", ["a", "space"], 1.0)):
-            trial(name, keys, sec)
-            time.sleep(0.5)
-        # 2) walking from the pod
-        for name, keys, sec in (("walk_right_4", ["d"], 4.0), ("walk_left_8", ["a"], 8.0), ("walk_right_4b", ["d"], 4.0)):
-            trial(name, keys, sec)
-        shot("after_walk")
-        # 3) wall jump: push into the nearest wall, then jump while pushing, then kick off the other way
+        def tot(s, k):
+            return (s.get("terrain") or {}).get(k) or 0
+
+        def aim_block(target, tries=10):
+            for _ in range(tries):
+                cb = (gs().get("terrain") or {}).get("cursor_block")
+                if not cb:
+                    return False
+                ex, ey = target[0] - cb[0], target[1] - cb[1]
+                if ex == 0 and ey == 0:
+                    return True
+                x, y = pyautogui.position()
+                pyautogui.moveTo(int(min(max(x + ex * 7.75, 5), sw - 5)), int(min(max(y - ey * 7.75, 5), sh - 5)))
+                time.sleep(0.3)
+            return False
+
+        def find(kind, skip=()):
+            """Nearest block of `kind` ('#' solid, '.' air) within 3 blocks, next to the other kind."""
+            t = gs().get("terrain") or {}
+            rows, pb = t.get("near") or [], t.get("player_block")
+            if not rows or not pb:
+                return None
+            W = len(rows) // 2
+            best = None
+            for r, row in enumerate(rows):
+                for c, ch in enumerate(row):
+                    ox, oy = c - W, W - r
+                    if ch != kind or max(abs(ox), abs(oy)) > 3 or (ox, oy) in skip or (ox == 0 and abs(oy) <= 1):
+                        continue
+                    other = "." if kind == "#" else "#"
+                    if any(0 <= r + j < len(rows) and 0 <= c + i < len(row) and rows[r + j][c + i] == other
+                           for i, j in ((1, 0), (-1, 0), (0, 1), (0, -1))):
+                        d = abs(ox) + abs(oy)
+                        if best is None or d < best[0]:
+                            best = (d, ox, oy)
+            return None if best is None else (pb[0] + best[1], pb[1] + best[2], (best[1], best[2]))
+
+        def hold_on(target, seconds, pause=0.0, repeats=1):
+            s0 = gs()
+            for i in range(repeats):
+                aim_block(target, tries=3)
+                pyautogui.mouseDown(button="left")
+                try:
+                    end = time.time() + seconds
+                    while time.time() < end:
+                        aim_block(target, tries=1)
+                        time.sleep(0.3)
+                finally:
+                    pyautogui.mouseUp(button="left")
+                if pause and i < repeats - 1:
+                    time.sleep(pause)
+            time.sleep(0.8)
+            s1 = gs()
+            ok = aim_block(target, tries=4)
+            still = (gs().get("terrain") or {}).get("cursor_solid") if ok else None
+            return s0, s1, still
+
+        # 1) does the damage hook fire when clicking AIR? (needed before rewarding damage on the game)
+        tgt = find(".")
+        if tgt:
+            s0, s1, _ = hold_on(tgt[:2], 3.0)
+            mark("lmb_on_air", offset=tgt[2], damage_calls=tot(s1, "damage_calls_total") - tot(s0, "damage_calls_total"),
+                 removed=tot(s1, "removed_total") - tot(s0, "removed_total"))
+        # 2) does block damage persist across interrupted holds? 3 x 2 s with 3 s pauses (6 s total, the
+        #    continuous hold that removed blocks before), then a continuous 6 s control on another block
+        used = set()
+        tgt = find("#")
+        if tgt:
+            used.add(tgt[2])
+            s0, s1, still = hold_on(tgt[:2], 2.0, pause=3.0, repeats=3)
+            raw["interrupted"] = {"before": s0, "after": s1}
+            mark("interrupted_hold_3x2s", offset=tgt[2], still_solid=still,
+                 damage_calls=tot(s1, "damage_calls_total") - tot(s0, "damage_calls_total"),
+                 removed=tot(s1, "removed_total") - tot(s0, "removed_total"))
+        tgt = find("#", skip=used)
+        if tgt:
+            s0, s1, still = hold_on(tgt[:2], 6.0)
+            raw["continuous"] = {"before": s0, "after": s1}
+            mark("continuous_hold_6s", offset=tgt[2], still_solid=still,
+                 damage_calls=tot(s1, "damage_calls_total") - tot(s0, "damage_calls_total"),
+                 removed=tot(s1, "removed_total") - tot(s0, "removed_total"))
+        shot("after_mining")
+        # 3) open-floor jump reproducibility
+        for i in range(3):
+            trial(f"jump_hold_0.4_{i}", ["space"], 0.4)
+            time.sleep(0.6)
+        trial("jump_tap_0.15", ["space"], 0.15)
+        # 4) wall climb: walk to the nearest wall side, then repeated jump while pushing into it
         t = gs().get("terrain") or {}
         rows = t.get("near") or []
         mid = len(rows) // 2
@@ -146,46 +223,11 @@ def main():
                 wall = "a"
         mark("wall_side", wall=wall)
         if wall:
-            away = "a" if wall == "d" else "d"
-            trial("wall_push", [wall], 2.0)
-            trial("wall_jump_hold", [wall, "space"], 1.2)
-            trial("wall_kick_away", [away, "space"], 0.6)
-            trial("wall_jump_chain", [wall, "space"], 0.6)
-            trial("wall_jump_chain_away", [away, "space"], 0.6)
-        shot("after_wall")
-        # 4) digging down twice from the current spot (verified mining control), then walking
-        def dig_below(dy_blocks):
-            tt = gs().get("terrain") or {}
-            pb = tt.get("player_block")
-            if not pb:
-                return False
-            target = (pb[0], pb[1] - dy_blocks)
-            for _ in range(10):
-                cb = (gs().get("terrain") or {}).get("cursor_block")
-                if not cb:
-                    return False
-                ex, ey = target[0] - cb[0], target[1] - cb[1]
-                if ex == 0 and ey == 0:
-                    break
-                x, y = pyautogui.position()
-                pyautogui.moveTo(int(min(max(x + ex * 7.75, 5), sw - 5)), int(min(max(y - ey * 7.75, 5), sh - 5)))
-                time.sleep(0.3)
-            s0 = gs()
-            pyautogui.mouseDown(button="left")
-            try:
-                time.sleep(6.0)
-            finally:
-                pyautogui.mouseUp(button="left")
-            time.sleep(0.8)
-            s1 = gs()
-            removed = ((s1.get("terrain") or {}).get("removed_total") or 0) - ((s0.get("terrain") or {}).get("removed_total") or 0)
-            mark(f"dig_{dy_blocks}", removed=removed, dy=round((s1.get("pos_y") or 0) - (s0.get("pos_y") or 0), 2))
-            return removed > 0
-
-        for _ in range(3):
-            dig_below(3)
-        trial("walk_right_after_dig", ["d"], 4.0)
-        trial("walk_left_after_dig", ["a"], 6.0)
+            trial("walk_to_wall", [wall], 2.0)
+            y0 = gs().get("pos_y") or 0
+            for i in range(4):
+                trial(f"wall_climb_{i}", [wall, "space"], 0.8)
+            mark("wall_climb_total", rise=round((gs().get("pos_y") or 0) - y0, 2))
         shot("end")
         raw["end"] = {"state": gs(), "body": body()}
         rep["ok"] = True
