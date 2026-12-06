@@ -270,9 +270,37 @@ namespace CUNeural.Bridge
         float _nextBeat;
         int _beats;
 
+        // Per-frame accumulation between get_state calls, so short events (a jump at ~4 fps)
+        // are not missed by sampling.
+        Component _body;
+        float _nextBodyLookup, _accStartY, _accMaxY, _accMinY;
+        int _accFrames, _accAirFrames;
+        bool _accInit;
+
+        void Accumulate()
+        {
+            var bodyT = T("Body");
+            if (bodyT == null) return;
+            if (_body == null && Time.realtimeSinceStartup >= _nextBodyLookup)
+            {
+                _nextBodyLookup = Time.realtimeSinceStartup + 2f;
+                var all = UnityEngine.Object.FindObjectsOfType(bodyT);
+                _body = all.Length == 1 ? (Component)all[0] : null;
+            }
+            if (_body == null) return;
+            float y = _body.transform.position.y;
+            if (!_accInit) { _accStartY = _accMaxY = _accMinY = y; _accInit = true; }
+            _accMaxY = Math.Max(_accMaxY, y);
+            _accMinY = Math.Min(_accMinY, y);
+            _accFrames++;
+            var g = Read(_body, bodyT, "grounded");
+            if (g is bool && !(bool)g) _accAirFrames++;
+        }
+
         void Update()
         {
             _ticks++;
+            Accumulate();
             // Heartbeat in the BepInEx log: proves the Unity loop runs even if TCP does not.
             if (_beats < 60 && Time.realtimeSinceStartup >= _nextBeat)
             {
@@ -404,6 +432,12 @@ namespace CUNeural.Bridge
                     }
                 }
                 sb.Append("]");
+                sb.Append(",\"since_last\":{\"frames\":").Append(_accFrames)
+                  .Append(",\"airborne_frames\":").Append(_accAirFrames)
+                  .Append(",\"max_rise\":").Append(_accInit ? Json.Num(_accMaxY - _accStartY) : "null")
+                  .Append(",\"max_drop\":").Append(_accInit ? Json.Num(_accStartY - _accMinY) : "null").Append("}");
+                _accInit = false;
+                _accFrames = _accAirFrames = 0;
             }
             sb.Append("}");
         }

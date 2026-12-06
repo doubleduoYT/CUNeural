@@ -125,6 +125,7 @@ def main():
                  null_signals=nulls, n_signals=len([k for k in st0 if k not in ("limbs",)]))
 
             def hold(name, keys, seconds, release_after=None):
+                gs()  # reset the plugin's per-frame accumulators
                 samples, t = [], time.time()
                 for k in keys:
                     pyautogui.keyDown(k)
@@ -144,10 +145,14 @@ def main():
                 xs = [x["pos_x"] for x in samples if x.get("pos_x") is not None]
                 ys = [x["pos_y"] for x in samples if x.get("pos_y") is not None]
                 gr = [x.get("grounded") for x in samples]
+                acc = [x.get("since_last") or {} for x in samples]
                 mark(f"verify_{name}", samples=len(samples),
                      dx=round(xs[-1] - xs[0], 3) if xs else None,
                      dy_max_rise=round(max(ys) - ys[0], 3) if ys else None,
-                     grounded_false_samples=sum(1 for g in gr if g is False))
+                     grounded_false_samples=sum(1 for g in gr if g is False),
+                     frames=sum(x.get("frames", 0) for x in acc),
+                     airborne_frames=sum(x.get("airborne_frames", 0) for x in acc),
+                     max_rise_per_step=round(max([x.get("max_rise") or 0 for x in acc] or [0]), 3))
                 return samples
 
             hold("idle", [], 3.0)
@@ -155,6 +160,7 @@ def main():
             hold("left", ["a"], 3.0)
             hold("jump", ["space"], 3.0, release_after=0.4)
             hold("jump_right", ["d", "space"], 3.0, release_after=0.6)
+            hold("jump_hold", ["space"], 3.0, release_after=1.5)  # in case jump needs a held key
             rep["ok"] = True
     except (BridgeError, Exception) as e:  # noqa: BLE001 - report and fail the job
         rep["error"] = f"{type(e).__name__}: {str(e)[:300]}"
