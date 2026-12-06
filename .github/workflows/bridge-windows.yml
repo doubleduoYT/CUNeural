@@ -91,9 +91,11 @@ jobs:
           CUNEURAL_WATCH: Body,Limb,PlayerCamera,PreRunScript,TutorialHandler,Item
         run: python scripts/windows_controls_probe.py --game "$env:CU_GAME_DIR\CasualtiesUnknown.exe" --out runs/winbridge
       - name: Launcher GUI smoke (window opens and closes)
+        if: success() || failure()
         timeout-minutes: 3
         run: python -c "from cuneural.launcher import Launcher; l = Launcher(); l.update(); l.destroy(); print('launcher ok')"
       - name: Install script smoke (research copy + bridge build)
+        if: success() || failure()
         timeout-minutes: 8
         shell: pwsh
         run: |
@@ -102,6 +104,7 @@ jobs:
           Remove-Item -Recurse -Force "$env:RUNNER_TEMP\rc"
           Write-Host "install_bridge.ps1 ok"
       - name: Survival env on the real game (short training smoke; untrained policy)
+        if: success() || failure()
         timeout-minutes: 12
         shell: bash
         env:

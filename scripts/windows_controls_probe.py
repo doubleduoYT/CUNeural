@@ -200,9 +200,9 @@ def main():
 
         tried = set()
         for i in range(3):
-            t0s = gs()
-            t = terrain(t0s)
-            raw[f"mine_{i}_before"] = t0s
+            s_pre = gs()
+            t = terrain(s_pre)
+            raw[f"mine_{i}_before"] = s_pre
             off = pick_target(t, tried)
             if off is None or not t.get("player_block"):
                 mark(f"mine_target_{i}", offset_blocks=None, solid_near=t.get("solid_near"))
@@ -226,12 +226,12 @@ def main():
             shot(f"mine_{i}")
             s1 = gs()
             still = aim_block(tgt) and terrain().get("cursor_solid")
-            t0, t1 = s0.get("terrain") or {}, s1.get("terrain") or {}
+            ta, tb = s0.get("terrain") or {}, s1.get("terrain") or {}
             raw[f"mine_{i}"] = {"before": s0, "after": s1}
             mark(f"mine_result_{i}", offset_blocks=off, target_still_solid=still,
-                 solid_near=[t0.get("solid_near"), t1.get("solid_near")],
-                 damage_calls=(t1.get("damage_calls_total") or 0) - (t0.get("damage_calls_total") or 0),
-                 set_calls=(t1.get("set_calls_total") or 0) - (t0.get("set_calls_total") or 0),
+                 solid_near=[ta.get("solid_near"), tb.get("solid_near")],
+                 damage_calls=(tb.get("damage_calls_total") or 0) - (ta.get("damage_calls_total") or 0),
+                 set_calls=(tb.get("set_calls_total") or 0) - (ta.get("set_calls_total") or 0),
                  dx=round((s1.get("pos_x") or 0) - (s0.get("pos_x") or 0), 3),
                  dy=round((s1.get("pos_y") or 0) - (s0.get("pos_y") or 0), 3))
         trial("rmb_hold_right", hold_mouse("right", 3.0), aim_px=(px_per_unit, 0))
