@@ -233,7 +233,10 @@ def main():
                 trial(f"wall_climb_{i}", [wall, "space"], 0.8)
             mark("wall_climb_total", rise=round((gs().get("pos_y") or 0) - y0, 2))
             # wall jump attempt: jump while pressing into the wall, then switch to the opposite key
-            for i in range(3):
+            for i in range(6):
+                if walk_to_wall(wall, chunks=6) is None:   # re-establish wall contact before each kick
+                    mark(f"wall_jump_kick_{i}", skipped="no wall contact")
+                    continue
                 gs()   # resets the since_last counters
                 hold([wall, "space"], 0.3)
                 hold([other, "space"], 0.4)
