@@ -46,6 +46,10 @@ class GameExited(RuntimeError):
     """The local game process ended, not necessarily death."""
 
 
+class ExpeditionUnavailable(RuntimeError):
+    """Readiness lost after manual entry; death itself is not verified."""
+
+
 class Channel:
     def __init__(self, directory, stopped=lambda: False):
         self.dir = Path(directory)
@@ -276,7 +280,7 @@ def main():
         s = response["state"]
         reason = readiness(response)
         if reason:
-            raise RuntimeError(reason)
+            raise ExpeditionUnavailable(reason)
         s["source"] = "game"
         body_id = s.get("body_id")
         scene = response.get("scene")
@@ -403,6 +407,8 @@ def main():
         if not args.train:
             return
         frontier, terrain_memory = DepthFrontier(), TerrainMemory()
+        if args.depth_survival and args.model:
+            terrain_memory.load_effort(meta.get("terrain_effort"))
         latest = {}
         shaping = {"depth": 0., "escape": 0.}
         class DepthEnv(SurvivalEnv):
@@ -531,7 +537,8 @@ def main():
                     os.replace(tmp, name.with_suffix(".zip"))
                     meta_tmp = name.with_suffix(".profile.tmp")
                     meta_tmp.write_text(json.dumps({"schema":"depth-v3","profile":profile,
-                        "steps":self.num_timesteps,"updates":self._n_updates}),encoding="utf-8")
+                        "steps":self.num_timesteps,"updates":self._n_updates,
+                        "terrain_effort":terrain_memory.export_effort()}),encoding="utf-8")
                     os.replace(meta_tmp,name.with_suffix(".profile.json"))
                     emit(event="checkpoint",path=str(name.with_suffix(".zip")),
                         steps=self.num_timesteps,updates=self._n_updates)
@@ -565,6 +572,9 @@ def main():
                          reward=float(self.locals["rewards"][0]))
                 return not stopped() and time.monotonic() - start < args.seconds
         model.learn(total_timesteps=args.steps, reset_num_timesteps=not bool(args.model), callback=Cb())
+    except ExpeditionUnavailable as exc:
+        emit(event="expedition_unavailable",reason=str(exc),death_verified=False,
+             message="Control stopped. Re-enter a normal expedition and resume a saved model; death is not verified.")
     except GameExited as exc:
         emit(event="game_closed",message=str(exc),death_verified=False)
     except KeyboardInterrupt:
