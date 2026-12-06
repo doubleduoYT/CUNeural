@@ -19,7 +19,7 @@ Windows 계정에 C:U 데이터가 이미 있다면 별도 Windows 계정에서 
 
 - `runs/local-exploration/latest.zip`와 `latest.json`은 재개에 필요한 모델과 보정 정보입니다.
 - `training.jsonl`은 실시간 학습 로그이고, `sessions.jsonl`은 구간별 재개 및 저장 스텝, 소요 시간과 종료 사유를 기록합니다.
-- `tb/`은 TensorBoard 로그입니다. `..venvScripts	ensorboard.exe --logdir runs/local-exploration/tb`로 볼 수 있습니다.
+- `tb/`은 TensorBoard 로그입니다. `.\.venv\Scripts\tensorboard.exe --logdir runs/local-exploration/tb`로 볼 수 있습니다.
 
 GitHub에서 소스만 내려받은 경우 기존 학습 아티팩트의 `latest.zip`와 `latest.json`을 같은 폴더에 추출하고, 해당 ZIP을 `--checkpoint`에 전달합니다. [Stage 1 실제 게임 체크포인트](https://github.com/doubleduoYT/CUNeural/actions/runs/47601499644/artifacts/15967512818)
 

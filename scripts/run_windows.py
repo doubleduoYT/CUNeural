@@ -179,7 +179,7 @@ def main():
     codec = ("-c:v", "libx264", "-preset", "fast", "-pix_fmt", "yuv420p")
     run(*ffmpeg, "-i", str(out / "capture.avi"), *codec, str(out / "play.mp4"))
     verified_duration = duration
-    if expedition:
+    if expedition or exploration:
         episode = json.loads((out / "evaluation.json").read_text())["episodes"][0]
         if episode["terminal"]:
             verified_duration = min(duration, episode["seconds"])

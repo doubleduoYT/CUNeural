@@ -298,5 +298,6 @@ jobs:
             runs/vision/eval-*/*.json
             runs/vision/eval-*/*.jsonl
             runs/vision/eval-*/*.mp4
+            runs/vision/eval-*/events/*.mp4
             runs/vision/eval-*/*.png
           retention-days: 7
