@@ -9,6 +9,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -89,6 +90,8 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.steps <= 20000 or not 1 <= args.seconds <= 14400:
         parser.error("invalid limits")
+    if args.model and not Path(args.model).is_file():
+        parser.error("checkpoint not found")
     settings = json.loads((Path.home() / ".cuneural_launcher.json").read_text(encoding="utf-8"))
     game = Path(settings["game"]).resolve()
     if game.parent != (Path.home() / "CUNeural" / "research-game").resolve():
@@ -129,8 +132,18 @@ def main():
     user32 = ctypes.windll.user32
     def pressed(vk):
         return bool(user32.GetAsyncKeyState(vk) & 0x8000)
-    def stopped():
+    stop_latch = threading.Event()
+    poll_done = threading.Event()
+    def stop_pressed():
         return (run / "STOP").exists() or pressed(0x13) or (pressed(0x11) and pressed(0x10) and pressed(0x58))
+    def poll_stop():
+        while not poll_done.wait(.025):
+            if stop_pressed():
+                stop_latch.set()
+                return
+    def stopped():
+        return stop_latch.is_set() or stop_pressed()
+    threading.Thread(target=poll_stop, daemon=True).start()
     ch = Channel(temp, stopped)
 
     def state():
@@ -163,6 +176,7 @@ def main():
         if hooks.get("patched", 0) <= 0:
             raise RuntimeError("No compatible Unity input calls were redirected.")
         bridge.wait(timeout=60, poll=1, cmd="alive")
+        deadline = time.monotonic() + 300
         emit(event="phase", phase="enter_expedition_then_switch_window")
         while time.monotonic() < deadline:
             if stopped():
@@ -181,7 +195,7 @@ def main():
         _, first = ch.call("capture")
         if first.get("focused") is not False:
             raise RuntimeError("Probe requires actual background rendering.")
-        movement = False
+        verified_moves = set()
         previous_frame = first["frame"]
         for move in ("left", "right"):
             before, head = state()
@@ -194,11 +208,12 @@ def main():
             previous_frame = result["frame"]
             expected = dx < -.05 if move == "left" else dx > .05
             verified = advanced and result.get("focused") is False and head.get("focused") is False and result.get("key_reads", 0) > 0 and expected
-            movement |= verified
+            if verified:
+                verified_moves.add(move)
             emit(event="background_probe", move=move, dx=round(dx, 3), key_reads=result.get("key_reads"),
                  frame_advanced=advanced, focused=result.get("focused"), verified=verified)
-        if not movement:
-            raise RuntimeError("No verified background movement. Try open terrain; no training started.")
+        if verified_moves != {"left", "right"}:
+            raise RuntimeError("Both directions must be verified. Try open terrain; no training started.")
         emit(event="probe_pass", scope="background movement and in-game screenshot only")
         if not args.train:
             return
@@ -243,6 +258,7 @@ def main():
     except KeyboardInterrupt:
         emit(event="stop", message="Stop requested.")
     finally:
+        poll_done.set()
         try:
             ch.stop()
         except Exception:
