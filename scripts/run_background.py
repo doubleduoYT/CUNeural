@@ -199,12 +199,16 @@ def main():
     from cuneural.survival_env import SurvivalEnv
     from cuneural.depth_frontier import DepthFrontier
     from cuneural.terrain_memory import TerrainMemory, material_map, local_mining_candidates
+    from cuneural.structured_survival import StaminaControl, observations, STATE_SIZE, TERRAIN_SIZE, BODY_FIELDS
     from gymnasium import spaces
     from scripts.run_survival import load_config, make_model
     from stable_baselines3.common.callbacks import BaseCallback
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--virtual-focus", action="store_true", help="Opt in to game-input-local focus emulation; real focus measurement unchanged")
+    parser.add_argument("--structured-survival", action="store_true", help="Experimental hybrid policy: structured body/terrain observations, stamina/rest control and useful-mining rewards")
+    parser.add_argument("--stamina-max", type=float, choices=(1.,100.), default=100., help="Experimental bridge stamina scale; verify on v1.0.1")
+    parser.add_argument("--state-json", action="store_true", help="Write the latest allowlisted observation locally, never upload it")
     parser.add_argument("--depth-survival", action="store_true", help="Experimental new depth/terrain observation and expanded controls; requires fresh model")
     parser.add_argument("--all-actions", action="store_true", help="Experimental: expose all existing movement, jump, aim, mouse and UI action heads")
     parser.add_argument("--train", action="store_true", help="Train only after background movement probe passes")
@@ -215,6 +219,10 @@ def main():
     parser.add_argument("--navigation-first", type=int, default=0, help="Depth mode: limit UI actions during the first N cumulative steps; 0 keeps all actions available.")
     parser.add_argument("--keep-checkpoints", type=int, default=3, choices=(2,3,5,10))
     args = parser.parse_args()
+    if args.structured_survival:
+        args.depth_survival = True
+    if args.state_json and not args.structured_survival:
+        parser.error("--state-json requires --structured-survival")
     if not 0 <= args.navigation_first <= 20000 or (args.navigation_first and not args.depth_survival):
         parser.error("--navigation-first requires depth-survival and a value from 0 to 20000")
     if args.depth_survival:
@@ -258,11 +266,15 @@ def main():
         cfg["actions"]["verified_mouse"].append("right_drag")
         cfg["reward"].setdefault("weights", {}).update(novelty=.04, escape=.12)
         cfg["reward"]["max_step_dist"] = 120.0
+    schema = "structured-v1" if args.structured_survival else "depth-v3"
+    if args.structured_survival:
+        cfg["structured_stamina_max"] = args.stamina_max
+        cfg["reward"]["weights"]["mining"] = .05
     cfg["episode_steps"] = max(600, args.steps + 512)
     profile = hashlib.sha256(json.dumps({k:v for k,v in cfg.items() if k!="episode_steps"},sort_keys=True).encode()).hexdigest()
     if args.depth_survival and args.model:
         meta = json.loads(Path(args.model).with_suffix(".profile.json").read_text())
-        if meta.get("profile") != profile or meta.get("schema") != "depth-v3":
+        if meta.get("profile") != profile or meta.get("schema") != schema:
             parser.error("Checkpoint profile mismatch. Use a new model or matching configuration.")
     port = cfg.get("bridge_port", 47800)
     with socket.socket() as sock:
@@ -442,11 +454,30 @@ def main():
         if args.depth_survival and args.model:
             terrain_memory.load_effort(meta.get("terrain_effort"))
         latest = {}
-        shaping = {"depth": 0., "escape": 0.}
+        origin = None
+        stamina = StaminaControl(args.stamina_max)
+        shaping = {"depth": 0., "escape": 0., "stamina": {}}
+        def local_snapshot():
+            if not args.state_json:
+                return
+            data = {key: latest.get(key) for key in BODY_FIELDS}
+            data.update(pos_x=latest.get("pos_x"),pos_y=latest.get("pos_y"),
+                grounded=latest.get("grounded"),limbs=latest.get("limbs"),
+                terrain=latest.get("terrain"),moodles=None,items=None,
+                stamina_fraction=stamina.fraction(latest),rest_latched=stamina.resting,
+                observed_effort=terrain_memory.export_effort())
+            try:
+                tmp=run/"state_latest.tmp"
+                tmp.write_text(json.dumps(data,ensure_ascii=False,default=str),encoding="utf-8")
+                os.replace(tmp,run/"state_latest.json")
+            except OSError as exc:
+                emit(event="state_json_warning",error=type(exc).__name__)
         class DepthEnv(SurvivalEnv):
             def action_masks(self):
                 mask = super().action_masks()
-                if args.navigation_first and model is not None and model.num_timesteps < args.navigation_first:
+                navigation = bool(args.navigation_first and model is not None and model.num_timesteps < args.navigation_first)
+                candidates = None
+                if navigation:
                     # Keep the exact action shape, but spend the initial phase
                     # on movement/jump and local aiming/mining rather than UI.
                     sizes = self.action_space.nvec
@@ -466,15 +497,29 @@ def main():
                     for index, key in enumerate(self.action_cfg.keys,1):
                         if key not in ("w","s"):
                             mask[offsets[5]+index] = False
+                if args.structured_survival:
+                    local_targets = bool(candidates) if navigation and material_map(latest) else None
+                    mask = stamina.mask(mask,self.action_cfg,latest,local_targets)
                 return mask
             def __init__(self, *a, **kw):
                 super().__init__(*a, **kw)
                 n, h, w = self.observation_space.shape
-                self.observation_space = spaces.Box(0, 255, (n+3,h,w), dtype=np.uint8)
+                self.image_space = spaces.Box(0, 255, (n+3,h,w), dtype=np.uint8)
+                self.observation_space = (spaces.Dict({"image":self.image_space,
+                    "state":spaces.Box(-1.,1.,(STATE_SIZE,),dtype=np.float32),
+                    "terrain":spaces.Box(0.,1.,(TERRAIN_SIZE,),dtype=np.float32)})
+                    if args.structured_survival else self.image_space)
             def _observe(self, frame):
                 import cv2
-                pixels = super()._observe(frame)
-                size = pixels.shape[-1]
+                if args.structured_survival:
+                    self.frame = frame
+                    size = self.image_space.shape[-1]
+                    gray=cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY)
+                    self.frames.append(cv2.resize(gray,(size,size),interpolation=cv2.INTER_AREA))
+                    pixels=np.stack(self.frames)
+                else:
+                    pixels = super()._observe(frame)
+                    size = pixels.shape[-1]
                 # Local spatial occupancy and observed mining effort, NOT known hardness.
                 occ = np.full((9,9), 127, dtype=np.uint8)
                 effort = np.full((9,9), 127, dtype=np.uint8)
@@ -492,19 +537,31 @@ def main():
                             elif mat in terrain_memory.effort:
                                 effort[row,col]=min(255, 16+int(32*np.log1p(terrain_memory.effort[mat])))
                 extra=np.stack([cv2.resize(a,(size,size),interpolation=cv2.INTER_NEAREST) for a in (occ,material,effort)])
-                return np.concatenate((pixels,extra),axis=0)
+                image=np.concatenate((pixels,extra),axis=0)
+                if args.structured_survival:
+                    state_vec,terrain_vec=observations(latest,terrain_memory,stamina,origin)
+                    return {"image":image,"state":state_vec,"terrain":terrain_vec}
+                return image
             def step(self, action):
                 obs, reward, term, trunc, info = super().step(action)
                 if info.get("reward_valid"):
-                    reward = float(np.clip(reward+shaping["depth"]+shaping["escape"],-1,1))
                     info["reward_components"].update(depth=shaping["depth"],trap_escape=shaping["escape"])
+                    if args.structured_survival:
+                        feedback=shaping["stamina"]
+                        comp=info["reward_components"]
+                        comp.update(stamina=feedback["stamina_reward"],exertion=feedback["exertion_cost"])
+                        if feedback["resting"]:
+                            comp["stall"]=0.
+                        reward=float(np.clip(sum(comp.values()),-1,1))
+                    else:
+                        reward = float(np.clip(reward+shaping["depth"]+shaping["escape"],-1,1))
                 return obs,reward,term,trunc,info
         env = (DepthEnv if args.depth_survival else SurvivalEnv)(cfg, config.parent)
         backend = env.backend
         last = None
         last_frame = previous_frame
         def reset_backend(rng):
-            nonlocal last, last_frame
+            nonlocal last, last_frame, origin
             image, info = ch.call("capture")
             last, _ = state()
             if info["frame"] <= last_frame:
@@ -515,6 +572,14 @@ def main():
                     raise RuntimeError("Updated terrain bridge missing; install depth bridge first.")
                 latest.clear(); latest.update(last)
                 frontier.update(last)
+                if args.structured_survival:
+                    origin=(last["pos_x"],last["pos_y"])
+                    stamina.observe(last)
+                    emit(event="structured_ready",stamina_raw=last.get("stamina"),
+                        stamina_fraction=stamina.fraction(last),stamina_max=args.stamina_max,
+                        observed_body_fields=[k for k in BODY_FIELDS if last.get(k) is not None],
+                        moodles_available=False,items_available=False)
+                    local_snapshot()
             return image, last
         def step_backend(d):
             nonlocal last, last_frame
@@ -548,7 +613,14 @@ def main():
                     raise RuntimeError("Body or scene changed; start a fresh session rather than crossing episodes.")
                 latest.clear(); latest.update(after)
                 shaping["depth"] = frontier.update(after)
+                was_trapped=terrain_memory.trap is not None
                 shaping["escape"], details = terrain_memory.update(prior, after, d, result)
+                if args.structured_survival:
+                    feedback=stamina.feedback(prior,after,d,removed,was_trapped)
+                    shaping["stamina"]=feedback
+                    after["terrain_removed_delta"]=feedback["mining_credit"]
+                    emit(event="survival_progress",**feedback)
+                    local_snapshot()
                 emit(event="terrain_progress", depth_reward=shaping["depth"], escape_reward=shaping["escape"], **details)
             last_frame = result["frame"]
             last = after
@@ -563,12 +635,13 @@ def main():
             class CheckpointPPO(MaskablePPO):
                 def train(self):
                     super().train()
-                    name = run / ("maskable_depth_" + str(self.num_timesteps))
-                    tmp = run / "maskable_depth_pending.zip"
+                    prefix = "maskable_structured_" if args.structured_survival else "maskable_depth_"
+                    name = run / (prefix + str(self.num_timesteps))
+                    tmp = run / (prefix + "pending.zip")
                     self.save(tmp)
                     os.replace(tmp, name.with_suffix(".zip"))
                     meta_tmp = name.with_suffix(".profile.tmp")
-                    meta_tmp.write_text(json.dumps({"schema":"depth-v3","profile":profile,
+                    meta_tmp.write_text(json.dumps({"schema":schema,"profile":profile,
                         "steps":self.num_timesteps,"updates":self._n_updates,
                         "terrain_effort":terrain_memory.export_effort()}),encoding="utf-8")
                     os.replace(meta_tmp,name.with_suffix(".profile.json"))
@@ -576,7 +649,7 @@ def main():
                         steps=self.num_timesteps,updates=self._n_updates)
                     # Prune only files produced by this session, after the new
                     # checkpoint and sidecar are committed. Keep at least two.
-                    saved = sorted(run.glob("maskable_depth_*.profile.json"),
+                    saved = sorted(run.glob(prefix+"*.profile.json"),
                         key=lambda p:int(p.name.split("_")[-1].split(".")[0]))
                     for old in saved[:-args.keep_checkpoints]:
                         old_model = old.with_name(old.name.replace(".profile.json",".zip"))
@@ -588,7 +661,7 @@ def main():
             if args.model:
                 model = CheckpointPPO.load(args.model, env=env, device=device)
             else:
-                model = CheckpointPPO("CnnPolicy",env,n_steps=args.rollout_steps,
+                model = CheckpointPPO("MultiInputPolicy" if args.structured_survival else "CnnPolicy",env,n_steps=args.rollout_steps,
                     batch_size=min(32,args.rollout_steps),learning_rate=2.5e-4,
                     ent_coef=.01,seed=0,device=device,verbose=0)
         else:
