@@ -1,7 +1,7 @@
 """Provisional water/oxygen controller. No state writes or time acceleration.
 
 Candidate bool fields must be validated in dry/wet live samples. A selected
-candidate is experimental; absence/conflicting automatic readings is unknown.
+candidate is experimental; absent readings remain unknown.
 Wetness, oxygen decline and grounded alone do not establish submersion.
 """
 import math
@@ -69,7 +69,11 @@ class WaterSafety:
             if self.stalled<6:
                 only(4,[0]); only(3,[0])
             only(5,[0]+[i for i,k in enumerate(cfg.keys,1) if k=="w"])
-            if self.stalled>=3:
+            # A wet escape action must try to move or surface; after a few
+            # unsuccessful attempts allow lateral escape and emergency digging.
+            if self.stalled<3:
+                only(1,[1])
+            else:
                 only(0,[1,2])
             # Short steps allow frequent fresh hazard observations.
             only(2,[i for i,t in enumerate(cfg.hold_ticks) if t<=4])
