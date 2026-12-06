@@ -115,6 +115,7 @@ def main():
     from stable_baselines3.common.callbacks import BaseCallback
 
     parser = argparse.ArgumentParser()
+    parser.add_argument("--virtual-focus", action="store_true", help="Opt in to game-input-local focus emulation; real focus measurement unchanged")
     parser.add_argument("--train", action="store_true", help="Train only after background movement probe passes")
     parser.add_argument("--steps", type=int, default=256)
     parser.add_argument("--seconds", type=int, default=900)
@@ -149,7 +150,7 @@ def main():
         if sock.connect_ex(("127.0.0.1", port)) == 0:
             raise RuntimeError("Close existing C:U instances first.")
     print("This experimental mode does not use your desktop keyboard/mouse.")
-    print("Enter a normal expedition manually, then switch to another window.")
+    print("Enter a normal expedition, walk out of the pod to open ground, then switch to another window.")
     print("Do not minimize the game. Stop: Pause/Break, Ctrl+Shift+X, or Ctrl+C in this console.")
     if input("Type YES to launch: ").strip() != "YES":
         return
@@ -191,7 +192,8 @@ def main():
     try:
         proc = subprocess.Popen([str(game), "-screen-fullscreen", "0", "-screen-width", "1024",
                                  "-screen-height", "768"], cwd=game.parent,
-                                env=dict(os.environ, CUNEURAL_BG_DIR=str(temp), CUNEURAL_BRIDGE_PORT=str(port)))
+                                env=dict(os.environ, CUNEURAL_BG_DIR=str(temp), CUNEURAL_BRIDGE_PORT=str(port),
+                                         CUNEURAL_BG_VIRTUAL_FOCUS="1" if args.virtual_focus else "0"))
         bridge = BridgeClient(port=port, timeout=3)
         deadline = time.monotonic() + 300
         ready = temp / "ready.json"
@@ -230,7 +232,7 @@ def main():
                     if response.get("focused") is False:
                         emit(event="phase", phase="background_ready", **status)
                         break
-                    reason = "expedition ready: Alt+Tab to another window, do not minimize"
+                    reason = "expedition ready: walk to open ground, then Alt+Tab; do not minimize"
             except Exception as exc:
                 reason = "bridge get_state: " + type(exc).__name__ + ": " + str(exc)[:200]
                 bridge.close()
@@ -248,24 +250,34 @@ def main():
             raise RuntimeError("Probe requires actual background rendering.")
         verified_moves = set()
         previous_frame = first["frame"]
+        before_idle, _ = state()
+        _, idle = ch.action("none", 0, .5, .5, 1.0)
+        after_idle, _ = state()
+        emit(event="idle_baseline", dx=round(after_idle["pos_x"]-before_idle["pos_x"], 4),
+             dy=round(after_idle["pos_y"]-before_idle["pos_y"], 4), frame=idle["frame"])
+        previous_frame = idle["frame"]
         for move in ("left", "right"):
             before, head = state()
             if head.get("focused") is not False:
                 raise RuntimeError("Keep C:U in the background during the probe.")
             emit(event="phase", phase="virtual_input_probe", move=move)
-            _, result = ch.action(move, 0, .5, .5, 1.5)
+            _, result = ch.action(move, 0, .5, .5, 2.5)
             after, head = state()
             dx = after["pos_x"] - before["pos_x"]
             advanced = result["frame"] > previous_frame
             previous_frame = result["frame"]
             expected = dx < -.05 if move == "left" else dx > .05
-            verified = advanced and result.get("focused") is False and head.get("focused") is False and result.get("key_reads", 0) > 0 and expected
+            verified = advanced and result.get("focused") is False and head.get("focused") is False and (result.get("key_reads", 0) + result.get("axis_reads", 0)) > 0 and expected
             if verified:
                 verified_moves.add(move)
-            emit(event="background_probe", move=move, dx=round(dx, 3), key_reads=result.get("key_reads"),
+            emit(event="background_probe", move=move, dx=round(dx, 4),
+                 dy=round(after["pos_y"]-before["pos_y"], 4),
+                 key_reads=result.get("key_reads"), axis_reads=result.get("axis_reads"),
+                 focus_reads=result.get("focus_reads"), grounded=after.get("grounded"),
+                 consciousness=after.get("consciousness"),
                  frame_advanced=advanced, focused=result.get("focused"), verified=verified)
         if verified_moves != {"left", "right"}:
-            raise RuntimeError("Both directions must be verified. Try open terrain; no training started.")
+            raise RuntimeError("Both directions must be verified. Check open ground and the key/axis/focus counts; no training started.")
         emit(event="probe_pass", scope="background movement and in-game screenshot only")
         if not args.train:
             return
