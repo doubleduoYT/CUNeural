@@ -49,7 +49,24 @@ Mock (any OS): `python scripts/train_survival.py --config configs/mock-survival.
   - Finding 2 (reward hacking): almost every episode hit the 30-block mining cap while visiting only 1–2 exploration cells. The policy farmed mining in place inside the pod area and did not escape. Fixed with `mining_per_cell: 3`: at most 3 paid blocks per exploration cell, so only digging that goes somewhere keeps paying (test `test_mining_per_cell_cap_stops_farming_in_place`).
   - The 120-step evaluation reached 9 cells, but that is one short episode and not a skill claim.
   - Launcher self-test with the **trained model on the real game** passed: 20 steps shown in the GUI, then the emergency stop killed both the child process and the game.
-- Run 47662951255: 3 Windows runners in parallel, 270 min each. MaskablePPO resumed from 47650229678; recurrent_dynmask and recurrent_masked start fresh. Both fixes are in.
+- Run 47662951255: 3 Windows runners in parallel, 270 min each. MaskablePPO really resumed from 47650229678; recurrent_dynmask and recurrent_masked started fresh.
+  - Steps: MaskablePPO 12,960, recurrent_masked 10,460, recurrent_dynmask 9,300. The recurrent policies are slower per step.
+  - Behaviour, from the first 14 episodes per algorithm (the log summary is truncated):
+
+| algo | cells, first 3 eps | cells, last 3 eps | max distance, first 3 | max distance, last 3 | unpaid blocks mined in place per episode |
+| --- | --- | --- | --- | --- | --- |
+| MaskablePPO | 8.7 | 2.3 | 17.3 | 2.8 | 61 |
+| recurrent_masked | 10.7 | 1.7 | 19.0 | 0.4 | 31 |
+| recurrent_dynmask | 6.3 | 1.0 | 9.4 | 0.1 | 51 |
+
+  - Reading: every policy drifted towards **standing still** while still clicking blocks that no longer pay. No pod escape was learned.
+    - Likely cause: consciousness loss after falls cost up to −1 per step (vitals cap 20 × 0.05). In the sampled MaskablePPO rewards that summed to −4.96, against +1.0 for novelty.
+    - Fix (1e897f1): vitals cap 2, novelty 0.4; the one-off fall penalty is unchanged. Next run 47691657074 resumes all three.
+  - Launcher self-test with each trained model on the real game: **passed for all 3**. Steps were shown in the GUI, and the emergency stop killed the agent process and the game.
+  - Windows packages: 73 whitelisted files each, no game files, plus a `MODEL_CARD.json` that labels the model as an early real-game policy with no skill claim.
+    - [maskable](https://github.com/doubleduoYT/CUNeural/actions/runs/47662951255/artifacts/16005087150)
+    - [recurrent_dynmask](https://github.com/doubleduoYT/CUNeural/actions/runs/47662951255/artifacts/16004981750)
+    - [recurrent_masked](https://github.com/doubleduoYT/CUNeural/actions/runs/47662951255/artifacts/16004842015)
 
 **Mock tile world, mining curriculum** (`scripts/compare_report.py`)
 - Setup: 400k steps, stochastic evaluation on 8 held-out seeds, gate left_start≥0.7 and passed_mined≥1.
