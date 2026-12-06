@@ -35,6 +35,29 @@ class TerrainMemory:
         self.identity = None
         self.recent = deque(maxlen=16)
         self.effort_samples = {}
+        self.initial_effort = {}
+
+    def load_effort(self, raw):
+        """Seed bounded observed damage-call samples from a matching checkpoint.
+
+        These are empirical proxies, not game hardness, and can vary with tools.
+        A different subsequent body/scene invalidates the in-session estimate.
+        """
+        if not isinstance(raw, dict):
+            return
+        for key, values in list(raw.items())[:256]:
+            try:
+                material = int(key)
+            except (ValueError, TypeError):
+                continue
+            if not 0 < material <= 65535 or not isinstance(values, list):
+                continue
+            valid = [v for v in values[-12:] if type(v) is int and 0 < v <= 100000]
+            if valid:
+                self.initial_effort[material] = valid
+
+    def export_effort(self):
+        return {str(k):list(v) for k,v in self.effort_samples.items()}
 
     def update(self, before, after, action, result):
         a, b = material_map(before), material_map(after)
@@ -44,6 +67,7 @@ class TerrainMemory:
             self.recent.clear()
             return 0., {"valid": False}
         if self.identity != ident:
+            first_identity = self.identity is None
             self.identity = ident
             self.trap, self.stalled = None, 0
             self.attempts.clear()
@@ -51,6 +75,12 @@ class TerrainMemory:
             self.effort_samples.clear()
             self.recent.clear()
             self.paid_escapes.clear()
+            if first_identity:
+                for material, samples in self.initial_effort.items():
+                    self.effort_samples[material] = deque(samples,maxlen=12)
+                    ordered = sorted(samples)
+                    self.effort[material] = ordered[len(ordered)//2]
+            self.initial_effort.clear()
         x, y = after["pos_x"], after["pos_y"]
         dx, dy = x-before["pos_x"], y-before["pos_y"]
         if not math.isfinite(dx) or not math.isfinite(dy) or math.hypot(dx,dy)>120:
