@@ -113,19 +113,48 @@ def main():
                      objects=summarize_objects(s), changed_vs_prev=changed_field_counts(s_prev, s))
                 s_prev = s
 
-            for name, keys, hold in (("idle", [], 2.0), ("right", ["d"], 2.0), ("left", ["a"], 2.0),
-                                     ("jump", ["space"], 0.5)):
-                a = grab()
+            # v1 allowlisted state, sampled every 0.5 s while keys are held. Public: only the
+            # numbers needed to verify a signal (position deltas, jump rise, null signals).
+            def gs():
+                return bridge.call("get_state")["state"]
+
+            st0 = gs()
+            raw["get_state_first"] = st0
+            nulls = sorted(k for k, v in st0.items() if v is None)
+            mark("get_state", player_found=st0.get("player_found"), n_limbs=len(st0.get("limbs") or []),
+                 null_signals=nulls, n_signals=len([k for k in st0 if k not in ("limbs",)]))
+
+            def hold(name, keys, seconds, release_after=None):
+                samples, t = [], time.time()
                 for k in keys:
                     pyautogui.keyDown(k)
-                time.sleep(hold)
-                for k in keys:
-                    pyautogui.keyUp(k)
-                time.sleep(0.5)
-                b = grab()
-                s = snap(f"state_action_{name}")
-                mark(f"action_{name}", changed_px_frac=changed(a, b), changed_vs_prev=changed_field_counts(s_prev, s))
-                s_prev = s
+                released = False
+                while time.time() - t < seconds:
+                    if release_after is not None and not released and time.time() - t >= release_after:
+                        for k in keys:
+                            pyautogui.keyUp(k)
+                        released = True
+                    st = gs()
+                    samples.append({"t": round(time.time() - t, 2), **{k: v for k, v in st.items() if k != "limbs"}})
+                    time.sleep(0.5)
+                if not released:
+                    for k in keys:
+                        pyautogui.keyUp(k)
+                raw[f"samples_{name}"] = samples
+                xs = [x["pos_x"] for x in samples if x.get("pos_x") is not None]
+                ys = [x["pos_y"] for x in samples if x.get("pos_y") is not None]
+                gr = [x.get("grounded") for x in samples]
+                mark(f"verify_{name}", samples=len(samples),
+                     dx=round(xs[-1] - xs[0], 3) if xs else None,
+                     dy_max_rise=round(max(ys) - ys[0], 3) if ys else None,
+                     grounded_false_samples=sum(1 for g in gr if g is False))
+                return samples
+
+            hold("idle", [], 3.0)
+            hold("right", ["d"], 3.0)
+            hold("left", ["a"], 3.0)
+            hold("jump", ["space"], 3.0, release_after=0.4)
+            hold("jump_right", ["d", "space"], 3.0, release_after=0.6)
             rep["ok"] = True
     except (BridgeError, Exception) as e:  # noqa: BLE001 - report and fail the job
         rep["error"] = f"{type(e).__name__}: {str(e)[:300]}"

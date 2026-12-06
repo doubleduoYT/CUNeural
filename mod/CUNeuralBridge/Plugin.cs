@@ -27,7 +27,30 @@ namespace CUNeural.Bridge
     [BepInPlugin("org.cuneural.bridge", "CUNeural Bridge", "0.1.0")]
     public class Plugin : BaseUnityPlugin
     {
-        class Request { public string Cmd; public string Reply; public ManualResetEvent Done = new ManualResetEvent(false); }
+        class Request { public string Cmd; public string Reply; public volatile bool Cancelled; public ManualResetEvent Done = new ManualResetEvent(false); }
+
+        const int MaxClients = 4, MaxLine = 256, MaxQueue = 16;
+        static int _clients;
+
+        // v1 allowlist: our schema name -> game field read by reflection. Anything missing is
+        // reported as null (never guessed). Whether a signal is *verified* is decided outside
+        // the plugin, by recorded tests (docs/bridge/signals.md).
+        static readonly string[][] BodySignals = {
+            new[] { "grounded", "grounded" }, new[] { "consciousness", "consciousness" },
+            new[] { "brain_health", "brainHealth" }, new[] { "blood_volume", "bloodVolume" },
+            new[] { "blood_oxygen", "bloodOxygen" }, new[] { "shock", "shock" },
+            new[] { "pain_avg", "averagePain" }, new[] { "bleed_rate", "totalBleedSpeed" },
+            new[] { "internal_bleeding", "internalBleeding" }, new[] { "stamina", "stamina" },
+            new[] { "hunger", "hunger" }, new[] { "thirst", "thirst" }, new[] { "energy", "energy" },
+            new[] { "temperature", "temperature" }, new[] { "sickness", "sicknessAmount" },
+            new[] { "radiation", "radiationSickness" },
+        };
+        static readonly string[][] LimbSignals = {
+            new[] { "skin", "skinHealth" }, new[] { "muscle", "muscleHealth" }, new[] { "broken", "broken" },
+            new[] { "dislocated", "dislocated" }, new[] { "infected", "infected" },
+            new[] { "infection", "infectionAmount" }, new[] { "pain", "pain" }, new[] { "bleed", "bleedAmount" },
+            new[] { "dismembered", "dismembered" },
+        };
 
         readonly Queue<Request> _queue = new Queue<Request>();
         readonly object _lock = new object();
@@ -183,14 +206,28 @@ namespace CUNeural.Bridge
 
         void Handle(TcpClient client)
         {
+            if (Interlocked.Increment(ref _clients) > MaxClients)
+            {
+                Interlocked.Decrement(ref _clients);
+                client.Close();
+                return;
+            }
+            try { HandleInner(client); }
+            finally { Interlocked.Decrement(ref _clients); }
+        }
+
+        void HandleInner(TcpClient client)
+        {
+            client.ReceiveTimeout = 120000;
             using (client)
             using (var stream = client.GetStream())
             {
                 var reader = new System.IO.StreamReader(stream, Encoding.UTF8);
                 var writer = new System.IO.StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true, NewLine = "\n" };
                 string line;
-                while (_running && (line = reader.ReadLine()) != null)
+                while (_running && (line = ReadLineCapped(reader)) != null)
                 {
+                    if (line.Length > MaxLine) { writer.WriteLine("{\"ok\":false,\"error\":\"line too long\"}"); break; }
                     if (line.Trim() == "alive")
                     {
                         // Answered on the network thread, no Unity API: proves the plugin and socket
@@ -199,12 +236,34 @@ namespace CUNeural.Bridge
                         continue;
                     }
                     var req = new Request { Cmd = line.Trim() };
-                    lock (_lock) _queue.Enqueue(req);
+                    lock (_lock)
+                    {
+                        if (_queue.Count >= MaxQueue) { req = null; }
+                        else _queue.Enqueue(req);
+                    }
+                    if (req == null) { writer.WriteLine("{\"ok\":false,\"error\":\"queue full\"}"); continue; }
                     // Answered on the main thread in Update(); time out if the game loop is stalled.
-                    if (!req.Done.WaitOne(5000)) { writer.WriteLine("{\"ok\":false,\"error\":\"main thread did not answer within 5s\"}"); continue; }
+                    if (!req.Done.WaitOne(5000))
+                    {
+                        req.Cancelled = true;  // Update() drops it instead of answering late
+                        writer.WriteLine("{\"ok\":false,\"error\":\"main thread did not answer within 5s\"}");
+                        continue;
+                    }
                     writer.WriteLine(req.Reply);
                 }
             }
+        }
+
+        static string ReadLineCapped(System.IO.StreamReader r)
+        {
+            var sb = new StringBuilder();
+            int c;
+            while ((c = r.Read()) != -1)
+            {
+                if (c == '\n') return sb.ToString().TrimEnd('\r');
+                if (sb.Length <= MaxLine) sb.Append((char)c);  // keep reading; length check rejects it
+            }
+            return sb.Length > 0 ? sb.ToString() : null;
         }
 
         // ---- main thread ------------------------------------------------------
@@ -226,6 +285,7 @@ namespace CUNeural.Bridge
             {
                 Request req;
                 lock (_lock) { if (_queue.Count == 0) break; req = _queue.Dequeue(); }
+                if (req.Cancelled) continue;
                 try { req.Reply = Dispatch(req.Cmd); }
                 catch (Exception e) { req.Reply = "{\"ok\":false,\"error\":" + Json.Str(e.GetType().Name + ": " + e.Message) + "}"; }
                 req.Done.Set();
@@ -240,6 +300,7 @@ namespace CUNeural.Bridge
             if (cmd == "ping") { }
             else if (cmd == "state") { sb.Append(",\"objects\":"); Objects(sb); }
             else if (cmd == "types") { sb.Append(",\"types\":"); SceneTypes(sb); }
+            else if (cmd == "get_state") { sb.Append(",\"schema\":\"cuneural.state.v1-draft\",\"state\":"); State(sb); }
             else return "{\"ok\":false,\"error\":" + Json.Str("unknown command " + cmd) + "}";
             sb.Append("}");
             return sb.ToString();
@@ -300,6 +361,49 @@ namespace CUNeural.Bridge
                 var p = mb.transform.position;
                 sb.Append(first ? "" : ",").Append("\"__name\":").Append(Json.Str(mb.gameObject.name))
                   .Append(",\"__pos\":[").Append(Json.Num(p.x)).Append(",").Append(Json.Num(p.y)).Append("]");
+            }
+            sb.Append("}");
+        }
+
+        Type T(string name) { Type t; return _types.TryGetValue(name, out t) ? t : null; }
+
+        static object Read(object o, Type t, string field)
+        {
+            const BindingFlags F = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            var f = t.GetField(field, F);
+            if (f == null) return null;
+            try { return f.GetValue(o); } catch { return null; }
+        }
+
+        void State(StringBuilder sb)
+        {
+            var bodyT = T("Body");
+            var limbT = T("Limb");
+            var bodies = bodyT == null ? new UnityEngine.Object[0] : UnityEngine.Object.FindObjectsOfType(bodyT);
+            sb.Append("{\"player_found\":").Append(bodies.Length == 1 ? "true" : "false")
+              .Append(",\"n_bodies\":").Append(bodies.Length);
+            if (bodies.Length == 1)
+            {
+                var body = bodies[0];
+                var pos = ((Component)body).transform.position;
+                sb.Append(",\"pos_x\":").Append(Json.Num(pos.x)).Append(",\"pos_y\":").Append(Json.Num(pos.y));
+                foreach (var s in BodySignals)
+                    sb.Append(",").Append(Json.Str(s[0])).Append(":").Append(Json.Val(Read(body, bodyT, s[1])));
+                sb.Append(",\"limbs\":[");
+                if (limbT != null)
+                {
+                    bool first = true;
+                    foreach (var limb in UnityEngine.Object.FindObjectsOfType(limbT))
+                    {
+                        if (!first) sb.Append(",");
+                        first = false;
+                        sb.Append("{\"name\":").Append(Json.Val(Read(limb, limbT, "fullName")));
+                        foreach (var s in LimbSignals)
+                            sb.Append(",").Append(Json.Str(s[0])).Append(":").Append(Json.Val(Read(limb, limbT, s[1])));
+                        sb.Append("}");
+                    }
+                }
+                sb.Append("]");
             }
             sb.Append("}");
         }

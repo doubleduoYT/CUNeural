@@ -82,3 +82,14 @@ def test_public_summaries_hide_names_and_values():
     c = changed_field_counts(a, b)
     assert c["T"] == {"changed_values": 1, "instances_before": 1, "instances_after": 1}
     assert "secret_field" not in repr(s) + repr(c)
+
+
+def test_get_state_roundtrip_v1_draft():
+    state = {"player_found": True, "n_bodies": 1, "pos_x": 1.5, "pos_y": 0.6, "consciousness": None,
+             "limbs": [{"name": "x", "broken": False}]}
+    srv, port = _server(lambda cmd: json.dumps({"ok": True, "frame": 1, "schema": "cuneural.state.v1-draft",
+                                                "state": state}))
+    with BridgeClient(port=port, timeout=2) as c:
+        r = c.call("get_state")
+    srv.close()
+    assert r["schema"] == "cuneural.state.v1-draft" and r["state"]["consciousness"] is None
