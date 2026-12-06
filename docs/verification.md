@@ -86,3 +86,7 @@ Windows Actions의 `exploration` 모드에서 좌우 이동과 양방향 점프�
 동일한 추적기로 두 MP4에서 한 프레임씩 건너뛰어 비교했을 때 새 카메라 구역 수는 기존 2개, 새 정책 11개였습니다. 새 실행의 처리 전 관측 스트림에서는 15개였습니다. 서로 다른 동굴을 한 번씩 평가했고 행동 공간과 보상도 함께 바뀌었으므로, 각 변경의 기여도를 분리하려면 동일 조건의 반복 평가가 필요합니다.
 
 [실제 학습 실행](https://github.com/doubleduoYT/CUNeural/actions/runs/47601499644) · [영상, 행동 로그와 체크포인트](https://github.com/doubleduoYT/CUNeural/actions/runs/47601499644/artifacts/15967512818)
+
+## Windows 로컬 학습과 재개
+
+Windows Actions에서 로컬 학습 실행기를 두 번 실행했습니다. 첫 세션은 기존 실제 탐사 체크포인트를 384에서 448스텝으로 이어갔습니다. 게임을 닫고 실행기를 다시 호출한 두 번째 세션은 출력 폴더의 체크포인트를 자동으로 읽어 448에서 512스텝으로 이어갔습니다. 두 세션 모두 화면 캡처 손실 없이 끝났습니다. 다중 시간 실행과 개인 PC의 디스플레이 구성은 검증 범위에 포함되지 않았습니다. [Windows 재개 검증](https://github.com/doubleduoYT/CUNeural/actions/runs/47623950228)
