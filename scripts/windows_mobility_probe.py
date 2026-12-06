@@ -214,8 +214,10 @@ def main():
                 n += 1
             return n if rows else None
         mark("headroom_before_jumps", blocks=headroom())
+        open_rise = 0.0
         for i in range(3):
-            trial(f"jump_hold_0.4_{i}", ["space"], 0.4)
+            s_j = trial(f"jump_hold_0.4_{i}", ["space"], 0.4)
+            open_rise = max(open_rise, (s_j.get("since_last") or {}).get("max_rise") or 0)
             time.sleep(0.6)
         trial("jump_tap_0.15", ["space"], 0.15)
         # 4) wall climb: walk (in 0.5 s chunks) until horizontal motion stalls = wall contact,
@@ -284,7 +286,17 @@ def main():
             depth = round(y_top - bottom, 2)
             rows = (gs().get("terrain") or {}).get("near") or []
             W = len(rows) // 2
-            walls = {k: sum(1 for dy in range(0, W) if rows and rows[W - dy][W + d] == "#") for k, d in (("left", -1), ("right", 1))}
+            def free_width(dy):    # air run through the player's column at height dy
+                if not rows or rows[W - dy][W] == "#":
+                    return 0
+                lo = hi = W
+                while lo - 1 >= 0 and rows[W - dy][lo - 1] != "#":
+                    lo -= 1
+                while hi + 1 < len(rows[0]) and rows[W - dy][hi + 1] != "#":
+                    hi += 1
+                return hi - lo + 1
+            walls = {"free_width_by_dy": [free_width(dy) for dy in range(0, min(W, 8))]}
+            time.sleep(15)       # rest after digging before measuring jumps
             mark("shaft", depth=depth, blocks_dug=dug, seconds=round(time.time() - t0, 1), wall_blocks_beside=walls,
                  headroom=headroom())
             if depth < 6:
@@ -305,10 +317,17 @@ def main():
             kicks = best_rise(lambda: (hold(["a", "space"], 0.25), hold(["d", "space"], 0.25),
                                        hold(["a", "space"], 0.25), hold(["d", "space"], 0.25)), 4)
             out_of_shaft = (gs().get("pos_y") or 0) >= y_top - 0.5
-            mark("shaft_result", plain_jump_rise=plain, wall_climb_rise=climb, wall_kick_rise=kicks,
-                 escaped_shaft=out_of_shaft, depth=depth,
-                 verdict=("wall movement observed (rise above plain jump by >1.5 blocks)"
-                          if max(climb, kicks) > plain + 1.5 else "not observed"))
+            narrow = all(0 < w_ <= 4 for w_ in walls["free_width_by_dy"][:5])
+            if plain < 0.7 * open_rise:
+                verdict = "inconclusive: plain jump in the shaft weaker than on open floor (fatigue or overhang)"
+            elif not narrow:
+                verdict = "inconclusive: shaft not narrow enough to touch both walls"
+            elif max(climb, kicks) > plain + 1.5:
+                verdict = "wall movement observed (rise above plain jump by >1.5 blocks)"
+            else:
+                verdict = "not observed"
+            mark("shaft_result", plain_jump_rise=plain, open_floor_rise=round(open_rise, 2), wall_climb_rise=climb,
+                 wall_kick_rise=kicks, escaped_shaft=out_of_shaft, depth=depth, verdict=verdict)
 
         wall = None
         for scan in range(5):
