@@ -251,6 +251,65 @@ def main():
                     if solid(wallx, 0) or solid(wallx, 1):   # something lower blocks the way first
                         break
             return best
+        def shaft_test(target_depth=9, max_blocks=24, budget=240.0):
+            """No natural tall wall nearby: make one. Dig straight down (block below the feet, and the
+            neighbouring block if the player does not drop), then try to get out of the shaft with
+            plain jumps, wall climbing and alternating wall kicks. Rising clearly above the
+            open-floor jump height inside a shaft is evidence of wall movement; not reaching it is
+            reported as such (inconclusive), never as verified."""
+            t0 = time.time()
+            y_top = gs().get("pos_y") or 0
+            dug, side = 0, 1
+            while dug < max_blocks and time.time() - t0 < budget:
+                s = gs()
+                pb = (s.get("terrain") or {}).get("player_block")
+                if not pb or (y_top - (s.get("pos_y") or 0)) >= target_depth:
+                    break
+                y_before = s.get("pos_y") or 0
+                _, s1, still = hold_on((pb[0], pb[1] - 1), 7.0)
+                if still:                       # unmineable (rock) or not reached
+                    mark("shaft_block_not_removed", offset=[0, -1])
+                    _, s1, still = hold_on((pb[0] + side, pb[1] - 1), 7.0)
+                    if still:
+                        break
+                dug += 1
+                time.sleep(1.0)
+                if (gs().get("pos_y") or 0) > y_before - 0.5:   # wider than one block: clear the side too
+                    hold_on((pb[0] + side, pb[1] - 1), 7.0)
+                    dug += 1
+                    side = -side
+                    time.sleep(1.0)
+            centre_cursor()
+            bottom = gs().get("pos_y") or 0
+            depth = round(y_top - bottom, 2)
+            rows = (gs().get("terrain") or {}).get("near") or []
+            W = len(rows) // 2
+            walls = {k: sum(1 for dy in range(0, W) if rows and rows[W - dy][W + d] == "#") for k, d in (("left", -1), ("right", 1))}
+            mark("shaft", depth=depth, blocks_dug=dug, seconds=round(time.time() - t0, 1), wall_blocks_beside=walls,
+                 headroom=headroom())
+            if depth < 6:
+                mark("shaft_result", verdict="inconclusive: shaft too shallow")
+                return
+
+            def best_rise(fn, n):
+                top = bottom
+                for _ in range(n):
+                    gs()
+                    fn()
+                    time.sleep(0.5)
+                    since = gs().get("since_last") or {}
+                    top = max(top, (gs().get("pos_y") or 0), bottom + (since.get("max_rise") or 0))
+                return round(top - bottom, 2)
+            plain = best_rise(lambda: hold(["space"], 0.4), 3)
+            climb = best_rise(lambda: hold(["d", "space"], 0.8), 3)
+            kicks = best_rise(lambda: (hold(["a", "space"], 0.25), hold(["d", "space"], 0.25),
+                                       hold(["a", "space"], 0.25), hold(["d", "space"], 0.25)), 4)
+            out_of_shaft = (gs().get("pos_y") or 0) >= y_top - 0.5
+            mark("shaft_result", plain_jump_rise=plain, wall_climb_rise=climb, wall_kick_rise=kicks,
+                 escaped_shaft=out_of_shaft, depth=depth,
+                 verdict=("wall movement observed (rise above plain jump by >1.5 blocks)"
+                          if max(climb, kicks) > plain + 1.5 else "not observed"))
+
         wall = None
         for scan in range(5):
             site = wall_site()
@@ -281,6 +340,8 @@ def main():
                 since = gs().get("since_last") or {}
                 mark(f"wall_jump_kick_{i}", max_rise=since.get("max_rise"), max_drop=since.get("max_drop"))
                 hold([wall], 0.8)
+        else:
+            shaft_test()
         shot("end")
         raw["end"] = {"state": gs(), "body": body()}
         rep["ok"] = True
