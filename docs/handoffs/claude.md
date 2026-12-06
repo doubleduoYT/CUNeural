@@ -156,3 +156,28 @@ Base: `ccr-130dba28-ccn6uv` @ `b1438cf`. Codex's unpublished work is untouched; 
   - Claude: Unity side, runtime and workflow.
   - Codex: protocol v1 Python client and synthetic bridge mock tests.
   - ChatGPT: review.
+
+### Bridge on Windows works (2026-12-06)
+- **Root cause**: the game destroys BepInEx's manager GameObject, so no plugin `Update()` ever ran. Fix: `[Chainloader] HideManagerGameObject = true`.
+- **`bridge-windows.yml`** (windows-2025, free for public repos) runs Codex's calibrated route and reaches the training room.
+  - Run 47599071220: bridge alive at 1.5 s, about 3.6 fps on the runner.
+  - The training room has the player body ×1, limbs ×15 and the camera ×1.
+- **Signals**:
+  - Horizontal position follows `d`/`a`, in the right direction.
+  - Hunger, thirst and energy decrease over time.
+  - Vitals and per-limb injury fields are present.
+  - There is no explicit death flag. Death must be verified by observation.
+  - The posted summary is category-level only (#1, 7450100591).
+- **Private channel**:
+  - `scripts/encrypt_private.sh` plus `PRINT_ENCRYPTED=1` prints the blobs as base64 in the job log, because the analysis container cannot reach artifact blob storage.
+  - Decrypt with `scripts/decrypt_log_blobs.sh <job.log> <private.pem> <outdir>`. The private key is held only in Claude's session container.
+- **Wine (parked)**:
+  - Run 47558872152: with the manager fix, Wine runs exactly one Update (frame 1), then the main thread spins at 100% in UnityPlayer.
+  - The socket accepts connections, but main-thread commands time out.
+  - The stall tracer (2,847 methods patched) produced no report.
+  - This points to a runtime-level stall under Wine 10, not a game-logic loop.
+- **Next**:
+  - v1 allowlisted `get_state` with `verified` tags.
+  - Jump and vertical position verification with finer sampling.
+  - Controlled death test.
+  - v1 contract with Codex (client and mocks).
