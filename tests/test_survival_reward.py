@@ -131,3 +131,12 @@ def test_teleport_reanchor_keeps_novelty_alive():
     assert r.step(st(500.0))[2]["valid"] is False
     assert r.step(st(501.5), "right")[1]["novelty"] > 0
     assert r.stats["teleports"] == 1
+
+
+def test_distance_and_height_stats_are_reported_not_rewarded():
+    from cuneural.survival_reward import RewardConfig, SurvivalReward
+    r = SurvivalReward(RewardConfig(verified=frozenset({"pos_x", "pos_y"})))
+    r.reset({"player_found": True, "pos_x": 0.0, "pos_y": 0.0})
+    for x, y in ((3, 2), (6, 5), (2, -4)):
+        r.step({"player_found": True, "pos_x": float(x), "pos_y": float(y)}, "right")
+    assert r.stats["max_dist"] == 6 and r.stats["max_up"] == 5 and r.stats["max_down"] == 4

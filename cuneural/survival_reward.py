@@ -103,8 +103,13 @@ class SurvivalReward:
         self.mined = 0
         self.dig_steps = 0
         self.stats = {"invalid": 0, "missing": 0, "stall_steps": 0, "wall_push_steps": 0,
-                      "escapes": 0, "dead_ends": 0, "cells": 0, "mined": 0}
+                      "escapes": 0, "dead_ends": 0, "cells": 0, "mined": 0,
+                      "max_dist": 0.0, "max_up": 0.0, "max_down": 0.0}
+        self.origin = None
         if state is not None:
+            if _finite(state.get("pos_x")):
+                py = state.get("pos_y")
+                self.origin = (state["pos_x"], py if _finite(py) and self.enabled("pos_y") else None)
             self._visit(state)
             self.prev = state
 
@@ -160,6 +165,16 @@ class SurvivalReward:
             info.update(valid=False, reason="teleport latched until reset")
             self.prev = state
             return self._total(comp), comp, info
+
+        # Reporting only (not rewarded): how far the player got from where the episode began.
+        y = state.get("pos_y") if self.enabled("pos_y") else None
+        if self.origin is None:
+            self.origin = (x, y if _finite(y) else None)
+        else:
+            self.stats["max_dist"] = round(max(self.stats["max_dist"], abs(x - self.origin[0])), 2)
+            if _finite(y) and self.origin[1] is not None:
+                self.stats["max_up"] = round(max(self.stats["max_up"], y - self.origin[1]), 2)
+                self.stats["max_down"] = round(max(self.stats["max_down"], self.origin[1] - y), 2)
 
         new = self._visit(state)
         if new:
