@@ -1,1 +1,1 @@
-{"note": "attempt 9: duplicate-frame experiment for game sound (attempt 5 preflight: 78 % duplicated frames with dshow); files only, no RTMP push (the play stream uses the key)", "rtmp": false, "supervisor": false, "dup_experiment": true, "attempt": 9}
+{"note": "attempt 10: duplicate-frame experiment (adds video_split) for game sound (attempt 5 preflight: 78 % duplicated frames with dshow); files only, no RTMP push (the play stream uses the key)", "rtmp": false, "supervisor": false, "dup_experiment": true, "attempt": 10}
