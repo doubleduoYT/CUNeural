@@ -1,1 +1,1 @@
-{"note": "attempt 8: verify the fix (no -thread_queue_size) with the supervisor and the play job arguments to RTMPS for 90 s before restarting the play", "rtmp": false, "supervisor": true, "attempt": 8}
+{"note": "attempt 9: duplicate-frame experiment for game sound (attempt 5 preflight: 78 % duplicated frames with dshow); files only, no RTMP push (the play stream uses the key)", "rtmp": false, "supervisor": false, "dup_experiment": true, "attempt": 9}

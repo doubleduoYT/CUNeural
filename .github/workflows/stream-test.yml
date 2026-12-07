@@ -122,3 +122,14 @@ jobs:
             ffprobe -v error -select_streams v -show_entries packet=pts_time -read_intervals "%+#3" -of csv=p=0 "$f" | tr '\n' ' '; echo
             ffprobe -v error -select_streams a -show_entries packet=pts_time -read_intervals "%+#3" -of csv=p=0 "$f" | tr '\n' ' '; echo
           done
+      - name: Duplicate-frame experiment (screen + game sound variants, 15 s each, files only)
+        if: always() && steps.audio.outputs.device != 'none' && steps.audio.outputs.device != ''
+        shell: bash
+        env:
+          AUDIO_DEV: ${{ steps.audio.outputs.device }}
+        run: |
+          grep -q '"dup_experiment": *true' train-requests/stream-test.json || { echo "skipped"; exit 0; }
+          export PATH="$PATH:/c/ProgramData/chocolatey/bin"
+          real=$(ls /c/ProgramData/chocolatey/lib/ffmpeg*/tools/*/bin/ffmpeg.exe 2>/dev/null | head -1)
+          [ -n "$real" ] && export FFMPEG_BIN="$(cygpath -w "$real")"
+          python scripts/stream_dup_experiment.py --audio-device "$AUDIO_DEV" --seconds 15
