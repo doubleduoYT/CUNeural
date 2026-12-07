@@ -141,6 +141,7 @@ jobs:
       - name: Long play (relaunch after every death / lost player / trapped expedition / crash)
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
           CUNEURAL_WATCH: Body,Limb,PlayerCamera,PreRunScript,TutorialHandler
           STREAM: ${{ needs.plan.outputs.stream == matrix.algo && '1' || '' }}
           YT_STREAM_KEY: ${{ secrets.YT_STREAM_KEY }}
@@ -153,13 +154,29 @@ jobs:
             # game window. The key comes from the secret (masked in logs); ffmpeg output stays in a
             # local file that is never uploaded. Restarted if it drops; stopped when the play ends.
             # game sound through the virtual cable when it was set up, else a silent track
-            if [ -n "${STREAM_AUDIO:-}" ] && [ "$STREAM_AUDIO" != none ]; then
-              AIN=(-f dshow -i "audio=$STREAM_AUDIO"); echo "stream audio: game sound"
-            else
-              AIN=(-f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100); echo "stream audio: silent (no device)"
-            fi
+            # Stream control without touching the play/learning (owner request): every 60 s read
+            # train-requests/stream-control.json from the branch; a new "reconnect" number restarts only
+            # ffmpeg, and "audio": "silent" | "game" picks the track for the next connection.
+            ctl() { gh api "repos/$GITHUB_REPOSITORY/contents/train-requests/stream-control.json?ref=$GITHUB_REF_NAME" \
+                      --jq .content 2>/dev/null | base64 -d 2>/dev/null; }
+            ctl0=$(ctl | python -c "import json,sys; print(json.load(sys.stdin).get('reconnect', 0))" 2>/dev/null || echo 0)
+            ( while [ ! -f stream.stop ]; do sleep 60
+                c=$(ctl)
+                n=$(echo "$c" | python -c "import json,sys; print(json.load(sys.stdin).get('reconnect', 0))" 2>/dev/null || echo "$ctl0")
+                a=$(echo "$c" | python -c "import json,sys; print(json.load(sys.stdin).get('audio', 'game'))" 2>/dev/null || echo game)
+                echo "$a" > stream.audio
+                if [ "$n" != "$ctl0" ]; then
+                  ctl0=$n; echo "stream control $(date -u +%T): reconnect $n requested (audio $a)"
+                  taskkill //F //IM ffmpeg.exe > /dev/null 2>&1 || true
+                fi
+              done ) &
             (
               while [ ! -f stream.stop ]; do
+                if [ "$(cat stream.audio 2>/dev/null || echo game)" != silent ] && [ -n "${STREAM_AUDIO:-}" ] && [ "$STREAM_AUDIO" != none ]; then
+                  AIN=(-f dshow -i "audio=$STREAM_AUDIO"); echo "stream audio: game sound"
+                else
+                  AIN=(-f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100); echo "stream audio: silent"
+                fi
                 ffmpeg -hide_banner -loglevel error -progress "$RUNNER_TEMP/stream.progress" -stats_period 30 \
                   -f gdigrab -framerate 30 -draw_mouse 0 -i desktop \
                   "${AIN[@]}" -af aresample=async=1 \

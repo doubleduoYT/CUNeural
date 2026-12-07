@@ -1,0 +1,1 @@
+{"reconnect": 0, "audio": "game", "note": "Live stream control read by the running play job every 60 s: raise reconnect to restart only ffmpeg (the play and the learning keep running); audio game|silent applies from the next connection."}
