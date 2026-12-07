@@ -150,7 +150,7 @@ Mock (any OS): `python scripts/train_survival.py --config configs/mock-survival.
   - This is mock evidence only. The mock observations and physics differ from the game, so nothing transfers automatically.
 - Recurrent + mask: SB3-Contrib has no single algorithm for this. `cuneural/reduced.py` removes the statically masked sub-actions exactly, so RecurrentPPO only sees allowed actions.
 
-### Real game: fresh-expedition evaluation (eval-game run 47761765872, actual data)
+### Real game: fresh-expedition evaluation (eval-game run 47761765872, actual data; answers the baseline question above)
 
 Each episode is a new expedition (game relaunched, seed 1000+i), 600 steps, stochastic policy, 8 episodes per arm. The trained policies are the run-8 game checkpoints (47720961321); the baseline is an untrained MaskablePPO. Means:
 
@@ -163,7 +163,7 @@ Each episode is a new expedition (game relaunched, seed 1000+i), 600 steps, stoc
 
 - **No learned real-game skill is shown.** Exact two-sided permutation tests against the untrained policy (8 vs 8): trained MaskablePPO max distance p = 0.11; recurrent + static mask stall steps p = 0.10; recurrent + per-step mask visits *fewer* cells (p = 0.06). None reaches p < 0.05, and the variance between expeditions is large.
 - The long downward digs and falls seen on video happen with the untrained policy too (depth 66 on average). They come from the action space and the terrain, not from training.
-- What is still missing for real learning: many more real-game steps (run 8 was about 10k steps per arm) and the interaction signals (pick-up, eating) that the reward cannot use yet. The learning long play (play-game, checkpoints every 5 minutes since 842898d) adds steps; it does not by itself show learning, so the same fresh-expedition evaluation will be repeated on its checkpoints.
+- What is still missing for real learning: many more real-game steps (the evaluated checkpoints had 27–31k real-game steps each) and the interaction signals (pick-up, eating) that the reward cannot use yet. The learning long play (play-game, checkpoints every 5 minutes since 842898d) adds steps; it does not by itself show learning, so the same fresh-expedition evaluation will be repeated on its checkpoints.
 
 ## What is NOT done / not verified (honest list)
 
