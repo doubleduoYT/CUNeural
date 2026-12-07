@@ -33,6 +33,21 @@ def fresh_only(lines):
     return out
 
 
+def lives(lines):
+    """Long play: one record per life (game launch), from its life_end event."""
+    out = []
+    for line in lines:
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if ev.get("event") == "life_end":
+            out.append({k: ev.get(k) for k in ("reason", "steps", "episodes", "cells", "mined", "max_dist", "max_down")})
+        elif ev.get("event") == "error":
+            out.append({"reason": "error", "steps": None})
+    return out
+
+
 def summarize(lines):
     n, acts, comps, episodes, other, last = 0, collections.Counter(), collections.Counter(), [], [], None
     launch, fresh = 0, False   # each "start" is a new game process, i.e. a fresh expedition
@@ -65,10 +80,22 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("events")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--lives", action="store_true", help="long play: one line per life")
     ap.add_argument("--fresh-only", action="store_true", help="first episode of each game launch only")
     a = ap.parse_args()
     p = Path(a.events)
     lines = p.read_text(errors="replace").splitlines() if p.exists() else []
+    if a.lives:
+        ls = lives(lines)
+        reasons = collections.Counter(x["reason"] for x in ls)
+        s = {"lives": len(ls), "reasons": dict(reasons), "total_steps": sum(x["steps"] or 0 for x in ls), "per_life": ls}
+        Path(a.out).parent.mkdir(parents=True, exist_ok=True)
+        Path(a.out).write_text(json.dumps(s, indent=2))
+        print("lives", len(ls), "reasons", dict(reasons), "total_steps", s["total_steps"])
+        print("life reason steps episodes cells mined max_dist max_down")
+        for i, x in enumerate(ls):
+            print("life", i + 1, *[x.get(k) for k in ("reason", "steps", "episodes", "cells", "mined", "max_dist", "max_down")])
+        return
     if a.fresh_only:
         eps = fresh_only(lines)
         keys = ("cells", "mined", "mined_unpaid", "max_dist", "max_up", "max_down", "stall_steps")

@@ -1,0 +1,148 @@
+# Long real-game play with automatic restarts. One policy per Windows job plays for up to
+# `minutes`; every life ends on a game exit, a bridge-reported death (liveness only, never
+# reward), a player lost for 15 steps, or a trapped expedition, and the game is relaunched
+# (fresh expedition) until the time is up. Public log: one summary line per life. Each life's
+# first record_steps steps are recorded under private/ and uploaded ENCRYPTED.
+# Bounded: <=3 jobs, <=330 minutes, <=200 lives. Requested by committing train-requests/play.json:
+#   {"minutes": 1-330, "record_steps": 0-300,
+#    "policies": [{"algo": "maskable" | "recurrent_masked" | "recurrent_dynmask", "run_id": "<train-game run>"}]}
+name: play-game
+
+on:
+  push:
+    branches: [claude/survival-upgrade]
+    paths: [train-requests/play.json]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: train-game
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.p.outputs.matrix }}
+      seconds: ${{ steps.p.outputs.seconds }}
+      record: ${{ steps.p.outputs.record }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: p
+        run: |
+          python3 - <<'PY'
+          import json, os, re, sys
+          r = json.load(open("train-requests/play.json"))
+          minutes, rec = int(r["minutes"]), int(r.get("record_steps", 0))
+          if not 1 <= minutes <= 330 or not 0 <= rec <= 300: sys.exit("minutes 1-330, record_steps 0-300")
+          pol = r["policies"]
+          if not 1 <= len(pol) <= 3: sys.exit("1-3 policies")
+          inc = []
+          for p in pol:
+              algo, rid = p["algo"], str(p["run_id"])
+              if algo not in ("maskable", "recurrent_masked", "recurrent_dynmask"): sys.exit("bad algo")
+              if not re.fullmatch(r"[0-9]+", rid): sys.exit("run_id must be numeric")
+              inc.append({"algo": algo, "run": rid, "artifact": f"game-model-{algo}-{rid}"})
+          if len({i["algo"] for i in inc}) != len(inc): sys.exit("one job per algo")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"matrix={json.dumps({'include': inc})}\nseconds={minutes * 60}\nrecord={rec}\n")
+          print(inc, minutes, "min, record", rec)
+          PY
+
+  play:
+    needs: plan
+    runs-on: windows-2025
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      GAME_SHA256: 06864e335eed2cf8dc7faa7eee577297303b800f1e2b51e54bdfe1891744b431
+      PYTHONPATH: ${{ github.workspace }}
+      ALGO: ${{ matrix.algo }}
+      PLAY_SECONDS: ${{ needs.plan.outputs.seconds }}
+      RECORD_STEPS: ${{ needs.plan.outputs.record }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install Python deps
+        run: |
+          python -m pip install -q --index-url https://download.pytorch.org/whl/cpu torch==2.7.1
+          python -m pip install -q -r requirements.txt pillow
+      - name: Fetch private game (secret URL, sha256-verified, outside the workspace)
+        shell: bash
+        env:
+          CU_GAME_URL: ${{ secrets.CU_GAME_URL }}
+        run: |
+          set -euo pipefail
+          [ -n "${CU_GAME_URL:-}" ] || { echo "::error::CU_GAME_URL not set"; exit 1; }
+          dest="$RUNNER_TEMP/game"; mkdir -p "$dest"
+          python - <<'PY'
+          import gdown, os, re, sys
+          u = os.environ["CU_GAME_URL"]
+          m = re.search(r"/d/([A-Za-z0-9_-]{10,})", u) or re.search(r"[?&]id=([A-Za-z0-9_-]{10,})", u)
+          if not m: sys.exit("no Drive file id in CU_GAME_URL")
+          out = gdown.download(id=m.group(1), output=os.path.join(os.environ["RUNNER_TEMP"], "game.zip"), quiet=True)
+          sys.exit(0 if out else "download failed")
+          PY
+          echo "$GAME_SHA256  $RUNNER_TEMP/game.zip" | sha256sum -c -
+          python -c "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None; z.extractall(sys.argv[2])" "$RUNNER_TEMP/game.zip" "$dest"
+          rm -f "$RUNNER_TEMP/game.zip"
+          echo "CU_GAME_SRC=$dest/Casualties Unknown" >> "$GITHUB_ENV"
+      - name: Research copy + BepInEx + bridge (windows/install_bridge.ps1)
+        shell: pwsh
+        run: |
+          & windows\install_bridge.ps1 -Game "$env:CU_GAME_SRC\CasualtiesUnknown.exe" -Dest "$env:RUNNER_TEMP\rc" | Select-Object -Last 1
+          "CU_GAME_EXE=$env:RUNNER_TEMP\rc\CasualtiesUnknown.exe" | Out-File -Append $env:GITHUB_ENV
+      - name: Download the trained checkpoint
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          run-id: ${{ matrix.run }}
+          github-token: ${{ github.token }}
+          path: runs/model
+      - name: Long play (relaunch after every death / lost player / trapped expedition / crash)
+        shell: bash
+        env:
+          CUNEURAL_WATCH: Body,Limb,PlayerCamera,PreRunScript,TutorialHandler
+        run: |
+          set +e +o pipefail
+          m=$(find runs/model -name "${ALGO}_final.zip" | head -1)
+          [ -n "$m" ] || m=$(find runs/model -name "${ALGO}_*.zip" | sort -V | tail -1)
+          [ -n "$m" ] || { echo "::error::no checkpoint"; exit 1; }
+          echo "model: $m"
+          start=$(date +%s); life=0
+          mkdir -p runs/play/private
+          while :; do
+            left=$(( PLAY_SECONDS - ($(date +%s) - start) ))
+            [ "$left" -gt 90 ] && [ "$life" -lt 200 ] || break
+            life=$((life + 1))
+            rec=""; [ "$RECORD_STEPS" -gt 0 ] && rec="--record runs/play/private/life_$(printf %03d $life).mp4 --record-steps $RECORD_STEPS"
+            python scripts/run_survival.py --config configs/cu-1.0.1-windows-survival.json --mode play --long-play \
+              --algo "$ALGO" --model "$m" --seed $life --steps 1000000 --seconds "$left" $rec \
+              --game "$CU_GAME_EXE" --run-dir runs/play < /dev/null >> play_events.jsonl
+            code=$?
+            echo "life $life ended (exit $code, $(( $(date +%s) - start ))s elapsed)"
+            taskkill //F //IM CasualtiesUnknown.exe > /dev/null 2>&1 || true
+            sleep 5
+          done
+          python scripts/summarize_events.py play_events.jsonl --lives --out runs/play/lives.json
+      - name: Encrypt the recordings (private)
+        if: always()
+        shell: bash
+        run: bash scripts/encrypt_private.sh runs/play "$GITHUB_WORKSPACE/configs/keys/private_diagnostics_pub.pem" || true
+      - name: Upload the per-life summary and the encrypted recordings
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: play-${{ matrix.algo }}-${{ github.run_id }}
+          path: |
+            runs/play/lives.json
+            runs/play/private_diagnostics.tgz.enc
+            runs/play/private_diagnostics.key.enc
+          retention-days: 30
+          if-no-files-found: warn

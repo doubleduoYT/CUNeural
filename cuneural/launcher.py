@@ -41,6 +41,7 @@ class Launcher(tk.Tk):
             "mode": "train", "algo": "maskable", "device": "auto", "steps": "20000", "seconds": "0",
             "run_dir": str(ROOT / "runs" / "survival_live"), "width": "1024", "height": "768"}.items()}
         self.resume = tk.BooleanVar(value=bool(s.get("resume", False)))
+        self.auto_restart = tk.BooleanVar(value=bool(s.get("auto_restart", True)))
         self._layout()
         self.after(100, self._poll)
         self.protocol("WM_DELETE_WINDOW", self._close)
@@ -55,6 +56,7 @@ class Launcher(tk.Tk):
     def _settings(self):
         d = {k: v.get() for k, v in self.v.items()}
         d["resume"] = self.resume.get()
+        d["auto_restart"] = self.auto_restart.get()
         return d
 
     # -- layout -------------------------------------------------------------------
@@ -85,6 +87,9 @@ class Launcher(tk.Tk):
                                             ("Width", "width"), ("Height", "height"))):
             ttk.Label(f, text=label).grid(row=row, column=col * 2, sticky="e")
             ttk.Entry(f, textvariable=self.v[key], width=10).grid(row=row, column=col * 2 + 1, sticky="w")
+        row += 1
+        ttk.Checkbutton(f, text="Auto-restart the game after death / lost player / trapped (play and train)",
+                        variable=self.auto_restart).grid(row=row, column=0, columnspan=6, sticky="w")
         row += 1
         b = ttk.Frame(self, padding=6)
         b.pack(fill="x")
@@ -217,6 +222,9 @@ class Launcher(tk.Tk):
         elif kind == "checkpoint":
             self.ckpts.insert("end", ev["path"])
             self.last_ckpt = ev["path"]
+        elif kind == "life_end":
+            self.log.insert("end", json.dumps(ev) + "\n")
+            self.log.see("end")
         elif kind == "restart":
             # the expedition got trapped: run_survival saved a checkpoint and exits; relaunch the
             # game (fresh expedition) and resume from that checkpoint unless the user stopped
@@ -225,10 +233,14 @@ class Launcher(tk.Tk):
         elif kind == "exit" and getattr(self, "pending_restart", False):
             self.pending_restart = False
             stopped = (Path(self.v["run_dir"].get()) / "STOP").exists()
-            if ev.get("code") == 3 and not stopped and getattr(self, "last_ckpt", None):
-                self.v["model"].set(self.last_ckpt)
-                self.resume.set(True)
-                self.status.set("trapped: restarting the game and resuming")
+            train = self.v["mode"].get() == "train"
+            if ev.get("code") == 3 and not stopped and self.auto_restart.get() and \
+                    (not train or getattr(self, "last_ckpt", None)):
+                if train:
+                    self.v["model"].set(self.last_ckpt)
+                    self.resume.set(True)
+                self.lives = getattr(self, "lives", 0) + 1
+                self.status.set(f"life {self.lives} ended: restarting the game")
                 self.after(3000, self._auto_restart)
             else:
                 self.status.set(f"exit: {ev.get('code')}")

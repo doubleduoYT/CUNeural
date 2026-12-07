@@ -18,6 +18,8 @@ def build_command(s: dict) -> list:
         if not s.get("model"):
             raise ValueError("play mode needs a model checkpoint")
         cmd += ["--model", s["model"]]
+    if s["mode"] == "play" and s.get("auto_restart"):
+        cmd += ["--long-play"]       # a death / lost player / trapped expedition ends the life; the GUI relaunches
     if s.get("game"):
         cmd += ["--game", s["game"]]
     return cmd

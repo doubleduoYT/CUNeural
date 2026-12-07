@@ -1,0 +1,10 @@
+{
+ "minutes": 300,
+ "record_steps": 300,
+ "policies": [
+  {"algo": "maskable", "run_id": "47720961321"},
+  {"algo": "recurrent_masked", "run_id": "47720961321"},
+  {"algo": "recurrent_dynmask", "run_id": "47720961321"}
+ ],
+ "note": "Owner asked for long real-game play with automatic restart after death. 5 hours per policy (latest checkpoints, run 47720961321). A life ends on game exit, a bridge-reported death (liveness only; death is not a verified reward signal), the player lost for 15 steps, or a trapped expedition; the game is relaunched each time. First 300 steps of each life recorded, encrypted."
+}

@@ -143,6 +143,9 @@ def main():
     ap.add_argument("--checkpoint-every", type=int, default=2000)
     ap.add_argument("--deterministic", action="store_true",
                     help="play with argmax actions (default: sample, as the policies are evaluated)")
+    ap.add_argument("--long-play", action="store_true",
+                    help="play: end this life with a 'restart' event (exit 3) on game exit, death, lost player or a trapped expedition")
+    ap.add_argument("--record-steps", type=int, default=0, help="play: record only the first N steps (0 = all)")
     ap.add_argument("--record", default="", help="play mode: write an evaluation video (mp4). Game footage is "
                     "private: keep it under a private/ folder (CI encrypts those); publish only with owner approval")
     args = ap.parse_args()
@@ -222,6 +225,15 @@ def main():
             obs, _ = env.reset(seed=args.seed)
             lstm, start, steps = None, np.ones((1,), dtype=bool), 0
             writer = None
+            # Long play: this process is one life. It ends with a "restart" event (exit 3) when
+            # the game process exits, the bridge reports dead (liveness only, not reward), the
+            # player is not found for LOST_STEPS steps in a row, or the expedition is trapped;
+            # the caller (play-game workflow, GUI launcher) relaunches the game and continues.
+            lost_steps = int(cfg.get("lost_restart_steps", 15))
+            trap_n_play = int(cfg.get("trapped_restart_episodes", 0))
+            lost = trapped_eps = episodes = 0
+            restart = None
+            life = {"cells": 0, "mined": 0, "max_dist": 0.0, "max_down": 0.0}
             if args.record and cfg["backend"] == "game" and "private" not in Path(args.record).parts:
                 raise SystemExit("game footage must be recorded under a private/ folder")
             while steps < args.steps and ctl.check() and not (args.seconds and time.monotonic() - t0 > args.seconds):
@@ -234,7 +246,16 @@ def main():
                     action, _ = model.predict(obs, deterministic=args.deterministic)
                 obs, r, term, trunc, info = env.step(action)
                 steps += 1
-                if args.record:
+                if args.long_play:
+                    sig = info.get("alive_signals") or {}
+                    lost = lost + 1 if sig.get("player_found") is False else 0
+                    if proc is not None and proc.poll() is not None:
+                        restart = "game_exited"
+                    elif sig.get("dead") is True:
+                        restart = "dead"
+                    elif lost >= lost_steps:
+                        restart = "player_lost"
+                if args.record and (not args.record_steps or steps <= args.record_steps):
                     import cv2
                     f = env.unwrapped.frame
                     if writer is None:
@@ -244,12 +265,31 @@ def main():
                 emit(event="step", steps=steps, action=info["action"], reward=r, components=info["reward_components"],
                      stats=info.get("stats"),
                      episode=info.get("episode_stats"), wall=round(time.monotonic() - t0, 1))
+                ep = info.get("episode_stats")
+                if ep is not None and args.long_play:
+                    episodes += 1
+                    life["cells"] += int(ep.get("cells") or 0)
+                    life["mined"] += int(ep.get("mined") or 0)
+                    life["max_dist"] = max(life["max_dist"], float(ep.get("max_dist") or 0))
+                    life["max_down"] = max(life["max_down"], float(ep.get("max_down") or 0))
+                    stuck = (ep.get("cells") or 0) <= 1 and (ep.get("max_dist") or 0) < 1.0
+                    trapped_eps = trapped_eps + 1 if stuck else 0
+                    if trap_n_play and trapped_eps >= trap_n_play and restart is None:
+                        restart = "trapped"
+                if restart:
+                    break
                 if term or trunc:
                     obs, _ = env.reset()
                     start = np.ones((1,), dtype=bool)
         if args.mode == "play" and args.record and writer is not None:
             writer.release()
             emit(event="recording", path=args.record, source="mock" if cfg["backend"] == "tileworld" else "game")
+        if args.mode == "play" and args.long_play:
+            emit(event="life_end", reason=restart or ("stopped" if ctl.stopped.is_set() else "limit"),
+                 steps=steps, episodes=episodes, **life)
+            if restart:
+                emit(event="restart", reason=restart, steps=steps)
+                return 3
         emit(event="done", stopped=ctl.stopped.is_set())
     except Exception as e:  # noqa: BLE001
         emit(event="error", message=f"{type(e).__name__}: {str(e)[:300]}")

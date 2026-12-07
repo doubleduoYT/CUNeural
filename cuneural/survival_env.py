@@ -146,7 +146,9 @@ class SurvivalEnv(gym.Env):
         info = {"action": d.name(), "reward_components": comp, "reward_valid": rinfo["valid"],
                 "stats": dict(self.reward.stats),
                 "disabled_terms": rinfo["disabled"], "source": state.get("source"),
-                "masked_refusals": self.masked_refusals}
+                "masked_refusals": self.masked_refusals,
+                # liveness only (for restart decisions in long play), never used for reward
+                "alive_signals": {"player_found": state.get("player_found"), "dead": state.get("dead")}}
         truth = state.get("mock_truth")
         if truth:
             self.truth_left = self.truth_left or truth["left_start"]
