@@ -153,6 +153,10 @@ def main():
     def ckpts():
         return len(list(ckpt.glob("*.zip"))) if ckpt.exists() else 0
 
+    def newest_ckpt():
+        zs = list(ckpt.glob("*.zip")) if ckpt.exists() else []
+        return max((z.stat().st_mtime for z in zs), default=0.0)
+
     try:
         time.sleep(args.warmup)
         rep["baseline"] = {"stream_flowing": flowing(), "train_steps": last_step(tr_events), "ckpts": ckpts()}
@@ -167,7 +171,7 @@ def main():
         rep["baseline"]["train_pids"] = len(train_pids)
 
         def case(name, inject, recover_timeout=60, settle=None):
-            s0, c0, pid0 = last_step(tr_events), ckpts(), ffmpeg_pid(ev)
+            s0, c0, pid0, n0 = last_step(tr_events), ckpts(), ffmpeg_pid(ev), newest_ckpt()
             t0 = time.time()
             extra = inject(pid0) or {}
             rec = flowing(after_pid=pid0, t=recover_timeout)
@@ -181,7 +185,8 @@ def main():
                 "recovered": rec, "recover_s": round(time.time() - t0, 1),
                 "ffmpeg_pid_changed": ffmpeg_pid(ev) != pid0,
                 "train_alive_same_pid": train.poll() is None and train_procs() == train_pids,
-                "train_steps_gained": s1 - s0, "ckpts_gained": c1 - c0, "faults_so_far": faults, **extra}
+                "train_steps_gained": s1 - s0, "ckpts_gained": c1 - c0,
+                "newest_ckpt_updated": newest_ckpt() > n0, "faults_so_far": faults, **extra}
             print(name, json.dumps(rep["cases"][name]), flush=True)
 
         def kill_ffmpeg(pid):
