@@ -75,7 +75,7 @@ def check_game_exit(game):
         raise GameCrash(f"C:U exited with code {code}.")
 
 
-def train_chunk(exe, out, checkpoint, steps, deadline, save_every, device, ppo_overrides):
+def train_chunk(exe, out, checkpoint, steps, deadline, save_every, device, ppo_overrides, guard_red_progress):
     from cuneural.windows_display import require_foreground
 
     game = subprocess.Popen(
@@ -103,6 +103,8 @@ def train_chunk(exe, out, checkpoint, steps, deadline, save_every, device, ppo_o
         ]
         if ppo_overrides:
             command += ["--ppo-overrides", str(ppo_overrides)]
+        if guard_red_progress:
+            command.append("--guard-red-progress")
         try:
             subprocess.run(command, cwd=ROOT, env={**os.environ, "CUNEURAL_GAME_PID": str(game.pid)},
                            timeout=remaining, check=True)
@@ -149,6 +151,7 @@ def main():
     import psutil
 
     from cuneural.cli import fingerprint, load_ppo_overrides
+    from cuneural.exploration import with_red_progress_guard
 
     if args.ppo_overrides:
         args.ppo_overrides = args.ppo_overrides.resolve(strict=True)
@@ -168,6 +171,7 @@ def main():
     checkpoint = out / "latest.zip"
     metadata = {"backend": "vision", "stage": config["stage"], "model": "cnn",
                 "profile_sha256": fingerprint(config, PROFILE.parent)}
+    guarded = {**metadata, "profile_sha256": fingerprint(with_red_progress_guard(config), PROFILE.parent)}
     deadline = time.monotonic() + args.hours * 3600
     with (out / "session.lock").open("a+b") as lock:
         lock.seek(0)
@@ -179,8 +183,10 @@ def main():
                for process in psutil.process_iter(["name"])):
             parser.error("Close any running C:U game before starting local training.")
         candidate = checkpoint if checkpoint.is_file() else args.checkpoint
-        if candidate is None or json.loads(candidate.with_suffix(".json").read_text()) != metadata:
+        candidate_metadata = json.loads(candidate.with_suffix(".json").read_text()) if candidate else None
+        if candidate_metadata not in (metadata, guarded):
             parser.error("Use the CNN checkpoint and matching JSON from the exploration run.")
+        args.guard_red_progress = candidate_metadata == guarded
         prepare_game_profile(out, args.allow_existing_profile)
         install_seed(args.checkpoint, checkpoint)
         train_sessions(exe, out, checkpoint, deadline, args, rollout)
@@ -201,7 +207,10 @@ def train_sessions(exe, out, checkpoint, deadline, args, rollout):
         reason = "chunk_complete"
         summary = {}
         try:
-            train_chunk(exe, out, checkpoint, steps, deadline, args.save_every, args.device, args.ppo_overrides)
+            train_chunk(
+                exe, out, checkpoint, steps, deadline, args.save_every, args.device,
+                args.ppo_overrides, args.guard_red_progress,
+            )
             summary = json.loads((out / "training_summary.json").read_text())
             if summary["capture_lost"]:
                 reason = "capture_lost"

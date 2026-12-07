@@ -5,6 +5,10 @@ import cv2
 import numpy as np
 
 
+def with_red_progress_guard(config):
+    return {**config, "vision": {**config["vision"], "guard_red_progress": True}}
+
+
 def red_overlay(frame):
     """Detect broad red tint in the world view, excluding the HUD."""
     sample = frame[:frame.shape[0] * 15 // 16:12, ::12].astype(np.int16)

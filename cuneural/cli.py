@@ -20,6 +20,7 @@ from stable_baselines3.common.monitor import Monitor
 from stable_baselines3.common.vec_env import DummyVecEnv
 
 from .env import Survivor
+from .exploration import with_red_progress_guard
 
 
 def write_json(path, data):
@@ -453,7 +454,7 @@ def main():
         if config["backend"] != "vision" or config.get("scenario") != "exploration":
             parser.error("--guard-red-progress requires the calibrated exploration profile.")
         args.unguarded_seed_metadata = metadata.copy()
-        config["vision"]["guard_red_progress"] = True
+        config = with_red_progress_guard(config)
         metadata["profile_sha256"] = fingerprint(config, base)
     if args.command == "preflight":
         env = Survivor(config, base)
