@@ -118,23 +118,52 @@ def main():
                 time.sleep(0.3)
             return False
 
-        def walk_towards(kind, budget=8.0):
-            """Scripted approach (verification only): walk left/right until the target kind is in range."""
+        def walk_towards(kind, budget=120.0):
+            """Scripted approach (verification only, not learned): walk, jump and dig (left-hold on
+            the cell next to / below the player, the verified mining input) until the target kind
+            is within the bridge's interaction range. Gives up after 25 s without progress."""
             end = time.time() + budget
+            best, best_t = None, time.time()
             while time.time() < end:
                 s = gs(); it = items(s)
                 d, pos = it.get(f"nearest_{kind}"), it.get(f"nearest_{kind}_pos")
                 if d is None or pos is None:
                     return None
-                if d <= (it.get("range") or 2.0):
+                rng = it.get("range") or 2.0
+                if d <= rng:
                     return d
-                key = "d" if pos[0] > (s.get("pos_x") or 0) else "a"
-                pyautogui.keyDown(key); time.sleep(0.4); pyautogui.keyUp(key)
+                if best is None or d < best - 0.5:
+                    best, best_t = d, time.time()
+                elif time.time() - best_t > 25:
+                    break
+                px, py = s.get("pos_x") or 0.0, s.get("pos_y") or 0.0
+                dx, dy = pos[0] - px, pos[1] - py
+                if dy < -1.0 and abs(dx) < max(1.5, abs(dy)):
+                    dig = (px + (0.6 if dx > 0 else -0.6 if dx < 0 else 0.0), py - 1.2)   # dig down
+                else:
+                    dig = (px + (1.0 if dx > 0 else -1.0), py + (0.3 if dy > 0 else 0.0))  # dig sideways
+                aim_world(dig, tries=4, tol=0.4)
+                pyautogui.mouseDown(button="left"); time.sleep(1.5); pyautogui.mouseUp(button="left")
+                if abs(dx) > 0.5:
+                    key = "d" if dx > 0 else "a"
+                    pyautogui.keyDown(key)
+                    if dy > 1.0:
+                        pyautogui.keyDown("space"); time.sleep(0.15); pyautogui.keyUp("space")
+                    time.sleep(0.5); pyautogui.keyUp(key)
             return items(gs()).get(f"nearest_{kind}")
+
+        def drag_to_player(_secs):
+            """Candidate pick-up gesture: press on the target, drag to the player, release."""
+            ps = gs().get("player_screen") or [0.5, 0.5]
+            pyautogui.mouseDown(button="left"); time.sleep(0.2)
+            pyautogui.moveTo(int(ps[0] * sw), int(ps[1] * sh), duration=0.4); time.sleep(0.2)
+            pyautogui.mouseUp(button="left")
 
         def act(spec):
             kind, what, secs = spec
-            if kind == "mouse":
+            if kind == "drag":
+                drag_to_player(secs)
+            elif kind == "mouse":
                 pyautogui.mouseDown(button=what); time.sleep(secs); pyautogui.mouseUp(button=what)
             else:
                 pyautogui.keyDown(what); time.sleep(secs); pyautogui.keyUp(what)
@@ -148,15 +177,14 @@ def main():
                     **{k: round((s1.get(k) or 0) - (s0.get(k) or 0), 3) for k in VITALS}}
 
         candidates = [("mouse", "left", 0.15), ("mouse", "left", 1.0), ("mouse", "right", 0.15),
-                      ("key", "e", 0.15), ("key", "f", 0.15), ("key", "q", 0.15), ("key", "space", 0.05)]
-        for kind in ("item", "usable", "container"):
+                      ("key", "e", 0.15), ("key", "f", 0.15), ("key", "q", 0.15), ("drag", "player", 0.6)]
+        # nearest first: the usable (e.g. a button) is often a few units from the start
+        for kind in ("usable", "item", "container"):
             d = walk_towards(kind)
-            mark(f"{kind}_approach", distance=d)
-            if d is None:
-                continue
+            mark(f"{kind}_approach", distance=d, in_range=d is not None and d <= (items(gs()).get("range") or 2.0))
+            if d is None or d > (items(gs()).get("range") or 2.0):
+                continue                      # not reached: no input trials (they would prove nothing)
             for spec in candidates:
-                if spec[1] == "space":
-                    continue
                 it = items(gs())
                 pos = it.get(f"nearest_{kind}_pos")
                 if pos is None:
