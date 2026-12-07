@@ -27,7 +27,7 @@ concurrency:
 jobs:
   probe:
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       BEPINEX_URL: https://github.com/BepInEx/BepInEx/releases/download/v5.4.23.2/BepInEx_win_x64_5.4.23.2.zip
       BEPINEX_SHA256: f752ce4e838f4c305b9da1404b6745f2cff23b8bfd494f79f0c84d0a01f59b46
@@ -107,6 +107,12 @@ jobs:
           CUNEURAL_WATCH: Body,Limb,PlayerCamera,PreRunScript,TutorialHandler
           CUNEURAL_BLOCK_WINDOW: "10"
         run: python scripts/windows_mobility_probe.py --game "$env:CU_GAME_DIR\CasualtiesUnknown.exe" --out runs/winbridge/mobility
+      - name: Interaction probe (items, usables, containers, eating; scripted inputs; redacted)
+        if: success() || failure()
+        timeout-minutes: 15
+        env:
+          CUNEURAL_WATCH: Body,Limb,PlayerCamera,PreRunScript,TutorialHandler
+        run: python scripts/windows_interaction_probe.py --game "$env:CU_GAME_DIR\CasualtiesUnknown.exe" --out runs/winbridge/interaction
       - name: Launcher GUI smoke (window opens and closes)
         if: success() || failure()
         timeout-minutes: 3

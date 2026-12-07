@@ -52,6 +52,8 @@ namespace CUNeural.Bridge
             new[] { "dismembered", "dismembered" },
         };
 
+        static readonly string[] ItemTypes = { "Item", "Container", "InventorySlot", "UsableObject" };
+
         readonly Queue<Request> _queue = new Queue<Request>();
         readonly object _lock = new object();
         Thread _server;
@@ -90,6 +92,12 @@ namespace CUNeural.Bridge
                 {
                     var t = asm.GetType(name.Trim(), false);
                     if (t != null) _types[name.Trim()] = t;
+                }
+                // always resolved (read-only item / interaction signals), whatever CUNEURAL_WATCH says
+                foreach (var name in ItemTypes)
+                {
+                    var t = asm.GetType(name, false);
+                    if (t != null && !_types.ContainsKey(name)) _types[name] = t;
                 }
             }
         }
@@ -622,6 +630,7 @@ namespace CUNeural.Bridge
                     }
                 }
                 sb.Append("]");
+                Items(sb, body, bodyT, pos);
                 sb.Append(",\"since_last\":{\"frames\":").Append(_accFrames)
                   .Append(",\"airborne_frames\":").Append(_accAirFrames)
                   .Append(",\"block_damage_calls\":").Append(_blockDamageCalls)
@@ -637,6 +646,70 @@ namespace CUNeural.Bridge
                 _accFrames = _accAirFrames = 0;
                 _blockDamageCalls = _blockSetCalls = _blockRemoved = 0;
             }
+            sb.Append("}");
+        }
+
+        // ---- item / interaction signals (read-only) -----------------------------------------
+        // Counts and distances only: what the player carries (the body's own item listing),
+        // loose items, containers and usable objects within the body's interaction range, and
+        // the nearest of each (world position, for aiming). Whether any control changes them
+        // is decided by recorded tests (docs/bridge/signals.md), not here.
+        static IEnumerable<object> AsSeq(object v)
+        {
+            var e = v as System.Collections.IEnumerable;
+            if (e == null) yield break;
+            foreach (var x in e) if (x != null) yield return x;
+        }
+
+        void Nearest(StringBuilder sb, string key, Type t, Vector3 pos, float range, HashSet<object> skip, string countProp)
+        {
+            int n = 0, inside = 0; float best = float.MaxValue; Vector3 bp = new Vector3(); string bname = null;
+            if (t != null)
+                foreach (var o in UnityEngine.Object.FindObjectsOfType(t))
+                {
+                    var c = o as Component;
+                    if (c == null || (skip != null && skip.Contains(o))) continue;
+                    var cp = c.transform.position;
+                    float d = (float)Math.Sqrt((cp.x - pos.x) * (cp.x - pos.x) + (cp.y - pos.y) * (cp.y - pos.y));
+                    if (d <= range) n++;
+                    if (d < best) { best = d; bp = cp; bname = c.gameObject.name; }
+                    if (countProp != null && d <= range)
+                    {
+                        var pr = t.GetProperty(countProp, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                        try { if (pr != null) inside += Convert.ToInt32(pr.GetValue(o, null)); } catch { }
+                    }
+                }
+            sb.Append(",").Append(Json.Str("near_" + key)).Append(":").Append(n)
+              .Append(",").Append(Json.Str("nearest_" + key)).Append(":").Append(best < float.MaxValue ? Json.Num(best) : "null")
+              .Append(",").Append(Json.Str("nearest_" + key + "_pos")).Append(":")
+              .Append(best < float.MaxValue ? "[" + Json.Num(bp.x) + "," + Json.Num(bp.y) + "]" : "null")
+              .Append(",").Append(Json.Str("nearest_" + key + "_name")).Append(":").Append(Json.Str(bname));
+            if (countProp != null) sb.Append(",").Append(Json.Str("near_" + key + "_items")).Append(":").Append(inside);
+        }
+
+        void Items(StringBuilder sb, object body, Type bodyT, Vector3 pos)
+        {
+            var itemT = T("Item");
+            sb.Append(",\"items\":{");
+            var carried = new HashSet<object>();
+            var ids = new List<string>();
+            string api = "none";
+            var m = bodyT.GetMethod("GetAllItemsThorough", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, Type.EmptyTypes, null);
+            if (m != null)
+            {
+                try { foreach (var it in AsSeq(m.Invoke(body, null))) { carried.Add(it); if (itemT != null && ids.Count < 64) ids.Add(Convert.ToString(Read(it, itemT, "id"))); } api = "body_list"; }
+                catch (Exception e) { api = "error:" + e.GetType().Name; }
+            }
+            sb.Append("\"inv_api\":").Append(Json.Str(api)).Append(",\"inv_count\":").Append(carried.Count).Append(",\"inv_ids\":[");
+            for (int i = 0; i < ids.Count; i++) sb.Append(i > 0 ? "," : "").Append(Json.Str(ids[i]));
+            sb.Append("]");
+            object r = Read(body, bodyT, "interactionRange");
+            float range = 2f;
+            try { if (r != null) range = Convert.ToSingle(r, CultureInfo.InvariantCulture); } catch { }
+            sb.Append(",\"range\":").Append(Json.Num(range));
+            Nearest(sb, "item", itemT, pos, range, carried, null);
+            Nearest(sb, "container", T("Container"), pos, range, null, "itemCount");
+            Nearest(sb, "usable", T("UsableObject"), pos, range, null, null);
             sb.Append("}");
         }
 
