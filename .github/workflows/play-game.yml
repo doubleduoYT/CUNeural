@@ -4,7 +4,8 @@
 # (fresh expedition) until the time is up. Public log: one summary line per life. Each life's
 # first record_steps steps are recorded under private/ and uploaded ENCRYPTED.
 # Bounded: <=3 jobs, <=330 minutes, <=200 lives. Requested by committing train-requests/play.json:
-#   {"minutes": 1-330, "record_steps": 0-300,
+#   {"minutes": 1-330, "record_steps": 0-300, "stream_algo": "" | one policy's algo (live stream to
+#    YouTube with the YT_STREAM_KEY secret; the key is never stored in the repository),
 #    "policies": [{"algo": "maskable" | "recurrent_masked" | "recurrent_dynmask", "run_id": "<train-game run>"}]}
 name: play-game
 
@@ -29,6 +30,7 @@ jobs:
       matrix: ${{ steps.p.outputs.matrix }}
       seconds: ${{ steps.p.outputs.seconds }}
       record: ${{ steps.p.outputs.record }}
+      stream: ${{ steps.p.outputs.stream }}
     steps:
       - uses: actions/checkout@v4
       - id: p
@@ -52,8 +54,11 @@ jobs:
           print(inc, minutes, "min, record", rec)
           start = r.get("start_at", "")
           if start and not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", start): sys.exit("start_at must be UTC ISO")
+          # live stream (owner request): one job only, key from the YT_STREAM_KEY secret, never from the repo
+          stream = r.get("stream_algo", "")
+          if stream and stream not in {i["algo"] for i in inc}: sys.exit("stream_algo must be one of the policies")
           with open(os.environ["GITHUB_OUTPUT"], "a") as f:
-              f.write(f"start_at={start}\n")
+              f.write(f"start_at={start}\nstream={stream}\n")
           PY
       - name: Wait for the requested start time (at most 6 hours ahead)
         if: steps.p.outputs.start_at != ''
@@ -116,12 +121,40 @@ jobs:
           run-id: ${{ matrix.run }}
           github-token: ${{ github.token }}
           path: runs/model
+      - name: Install ffmpeg (streaming job only)
+        if: needs.plan.outputs.stream == matrix.algo
+        shell: bash
+        run: |
+          command -v ffmpeg || choco install ffmpeg -y --no-progress > /dev/null
+          ffmpeg -hide_banner -version | head -1
       - name: Long play (relaunch after every death / lost player / trapped expedition / crash)
         shell: bash
         env:
           CUNEURAL_WATCH: Body,Limb,PlayerCamera,PreRunScript,TutorialHandler
+          STREAM: ${{ needs.plan.outputs.stream == matrix.algo && '1' || '' }}
+          YT_STREAM_KEY: ${{ secrets.YT_STREAM_KEY }}
         run: |
           set +e +o pipefail
+          if [ -n "$STREAM" ]; then
+            [ -n "${YT_STREAM_KEY:-}" ] || { echo "::error::secret YT_STREAM_KEY is not set"; exit 1; }
+            export PATH="$PATH:/c/ProgramData/chocolatey/bin"
+            # Live stream of the whole play (owner request): the runner desktop, which shows only the
+            # game window. The key comes from the secret (masked in logs); ffmpeg output stays in a
+            # local file that is never uploaded. Restarted if it drops; stopped when the play ends.
+            (
+              while [ ! -f stream.stop ]; do
+                ffmpeg -hide_banner -loglevel error -f gdigrab -framerate 30 -i desktop \
+                  -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 \
+                  -vf "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2" \
+                  -c:v libx264 -preset ultrafast -tune zerolatency -b:v 2500k -maxrate 2500k -bufsize 5000k \
+                  -pix_fmt yuv420p -g 60 -c:a aac -b:a 128k -ar 44100 \
+                  -f flv "rtmp://a.rtmp.youtube.com/live2/${YT_STREAM_KEY}" >> "$RUNNER_TEMP/stream.log" 2>&1
+                echo "stream ffmpeg exited ($?) at $(date -u +%T); reconnecting"
+                sleep 5
+              done
+            ) &
+            echo "live stream started"
+          fi
           m=$(find runs/model -name "${ALGO}_final.zip" | head -1)
           [ -n "$m" ] || m=$(find runs/model -name "${ALGO}_*.zip" | sort -V | tail -1)
           [ -n "$m" ] || { echo "::error::no checkpoint"; exit 1; }
@@ -141,6 +174,10 @@ jobs:
             taskkill //F //IM CasualtiesUnknown.exe > /dev/null 2>&1 || true
             sleep 5
           done
+          if [ -n "$STREAM" ]; then
+            touch stream.stop; taskkill //F //IM ffmpeg.exe > /dev/null 2>&1 || true
+            echo "live stream stopped; ffmpeg error lines: $(grep -c . "$RUNNER_TEMP/stream.log" 2>/dev/null || echo 0)"
+          fi
           python scripts/summarize_events.py play_events.jsonl --lives --out runs/play/lives.json
       - name: Encrypt the recordings (private)
         if: always()
