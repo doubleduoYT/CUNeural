@@ -234,7 +234,9 @@ def main():
                 return
             def cost(c):
                 dx, dy = c["pos"][0] - px, c["pos"][1] - py
-                return abs(dx) + 3 * max(0.0, dy) + 1.0 * max(0.0, -dy)
+                base = abs(dx) + 3 * max(0.0, dy) + 1.0 * max(0.0, -dy)
+                # prefer what the game itself labels edible/drinkable (ItemInfo.category), not names
+                return base * (0.4 if c.get("i_category") in ("food", "water") else 1.0)
             goal = min(cands, key=cost)["pos"]
             raw["eat_candidates"] = cands
 
@@ -274,7 +276,7 @@ def main():
             it0 = items(gs())
             tgt = next((c for c in it0.get("near_items") or [] if c.get("pos") == goal), {})
             raw["eat_target_stats"] = tgt
-            mark("eat_target", usable=tgt.get("i_usable"), lmb=tgt.get("i_lmb"),
+            mark("eat_target", category=tgt.get("i_category"), usable=tgt.get("i_usable"), lmb=tgt.get("i_lmb"),
                  hands_only=tgt.get("i_hands_only"), held_before=held(it0),
                  ui_found=(it0.get("ui") or {}).get("found"), radial_open=(it0.get("ui") or {}).get("radial_open"))
 
