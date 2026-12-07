@@ -121,7 +121,12 @@ def make_model(algo, env, device, seed, resume):
         from cuneural.masked_recurrent import MaskedRecurrentPolicy
         policy = MaskedRecurrentPolicy
     if resume and Path(resume).is_file():
-        return cls.load(resume, env=env, device=device)
+        # a newly verified sub-action widens the reduced (recurrent_masked) heads: keep the training
+        from cuneural.expand import resume as resume_model
+        model, expanded = resume_model(cls, resume, env, device=device)
+        if expanded:
+            emit(event="action_space_expanded", algo=algo, nvec=[int(n) for n in env.action_space.nvec])
+        return model
     return cls(policy, env, n_steps=256, batch_size=64, learning_rate=2.5e-4, ent_coef=0.01,
                seed=seed, device=device, verbose=0)
 
