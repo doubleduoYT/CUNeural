@@ -141,6 +141,9 @@ def main():
     ap.add_argument("--height", type=int, default=768)
     ap.add_argument("--run-dir", default="runs/survival_live")
     ap.add_argument("--checkpoint-every", type=int, default=2000)
+    ap.add_argument("--checkpoint-minutes", type=float, default=0.0,
+                    help="train: also checkpoint every N wall-clock minutes (0 = off), keeping the newest few, "
+                         "so a cancelled long play keeps what it learned")
     ap.add_argument("--deterministic", action="store_true",
                     help="play with argmax actions (default: sample, as the policies are evaluated)")
     ap.add_argument("--long-play", action="store_true",
@@ -188,6 +191,7 @@ def main():
             trapped = {"n": 0, "restart": False, "reason": None, "lost": 0, "life_steps": 0, "episodes": 0,
                        "cells": 0, "mined": 0, "max_dist": 0.0, "max_down": 0.0}
             lost_steps_t = int(cfg.get("lost_restart_steps", 15))
+            ck = {"t": time.monotonic()}
 
             class Cb(BaseCallback):
                 def _on_step(self):
@@ -219,10 +223,18 @@ def main():
                              reward=float(self.locals["rewards"][0]), components=info.get("reward_components"),
                              stats=info.get("stats"),
                              episode=info.get("episode_stats"), wall=round(time.monotonic() - t0, 1))
-                    if self.num_timesteps % args.checkpoint_every == 0:
+                    due = args.checkpoint_minutes and time.monotonic() - ck["t"] > 60 * args.checkpoint_minutes
+                    if self.num_timesteps % args.checkpoint_every == 0 or due:
                         p = run_dir / "checkpoints" / f"{args.algo}_{self.num_timesteps}.zip"
                         self.model.save(p)
-                        emit(event="checkpoint", path=str(p))
+                        ck["t"] = time.monotonic()
+                        emit(event="checkpoint", path=str(p), steps=self.num_timesteps)
+                        if args.checkpoint_minutes:
+                            # keep the newest 3 step checkpoints (disk on long runs)
+                            old = sorted((run_dir / "checkpoints").glob(f"{args.algo}_[0-9]*.zip"),
+                                         key=lambda f: f.stat().st_mtime)[:-3]
+                            for f in old:
+                                f.unlink(missing_ok=True)
                     if args.seconds and time.monotonic() - t0 > args.seconds:
                         return False
                     if trapped["restart"]:

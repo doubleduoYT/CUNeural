@@ -17,6 +17,6 @@
    "run_id": "47720961321"
   }
  ],
- "note": "Owner request: long real-game play that keeps learning (PPO updates continue during play, resumed from run 47720961321's checkpoints), automatic game relaunch after a game exit, bridge-reported death (liveness only, not reward), lost player or trapped expedition, and a YouTube live stream (30 fps constant output) of the recurrent_masked job for the whole run. The stream key is only in the YT_STREAM_KEY secret. Attempt 2: the first attempt (47775043830) could not stream (ffmpeg 9.1 rejected -thread_queue_size); fixed and verified by a 60 s test push (47776340626, 30 fps).",
- "attempt": 2
+ "note": "Owner request: long real-game play that keeps learning (PPO updates during play), automatic relaunch after game exit / bridge-reported death (liveness only, not reward) / lost player / trapped expedition, and a 30 fps YouTube live stream of the recurrent_masked job (key only in the YT_STREAM_KEY secret). Attempt 3: attempt 2 (47776745226) was stopped on schedule for the interaction update and its in-play learning was lost (no checkpoint survived the cancel); this attempt checkpoints every 5 minutes and collects the newest checkpoint even when cancelled. Resumes from run 47720961321. Item pickup / eating are not enabled yet (their inputs are still being verified by the interaction probe).",
+ "attempt": 3
 }

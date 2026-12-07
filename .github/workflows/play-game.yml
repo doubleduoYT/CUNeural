@@ -168,6 +168,11 @@ jobs:
           [ -n "$m" ] || { echo "::error::no checkpoint"; exit 1; }
           echo "model: $m"
           start=$(date +%s); life=0
+          # public log every 5 min: learning progress (step count, checkpoints), derived numbers only
+          ( while [ ! -f play.done ]; do sleep 300
+              st=$(grep -o '"event": *"step", *"steps": *[0-9]*' play_events.jsonl 2>/dev/null | tail -1 | grep -o '[0-9]*$')
+              echo "progress $(date -u +%T): steps=${st:-0} checkpoints=$(grep -c '"event": *"checkpoint"' play_events.jsonl 2>/dev/null || echo 0) lives=$(grep -c '"event": *"life_end"' play_events.jsonl 2>/dev/null || echo 0)"
+            done ) &
           mkdir -p runs/play/private
           while :; do
             left=$(( PLAY_SECONDS - ($(date +%s) - start) ))
@@ -178,7 +183,7 @@ jobs:
               # learn while playing: resume from this job's newest checkpoint, else the downloaded one
               c=$(ls -t runs/play/checkpoints/${ALGO}_*.zip 2>/dev/null | head -1); [ -n "$c" ] || c="$m"
               python scripts/run_survival.py --config configs/cu-1.0.1-windows-survival.json --mode train --long-play \
-                --algo "$ALGO" --model "$c" --steps 1000000 --seconds "$left" --checkpoint-every 512 \
+                --algo "$ALGO" --model "$c" --steps 1000000 --seconds "$left" --checkpoint-every 512 --checkpoint-minutes 5 \
                 --game "$CU_GAME_EXE" --run-dir runs/play < /dev/null >> play_events.jsonl
             else
               python scripts/run_survival.py --config configs/cu-1.0.1-windows-survival.json --mode play --long-play \
@@ -194,12 +199,19 @@ jobs:
             touch stream.stop; taskkill //F //IM ffmpeg.exe > /dev/null 2>&1 || true
             echo "live stream stopped; ffmpeg error lines: $(grep -c . "$RUNNER_TEMP/stream.log" 2>/dev/null || echo 0)"
           fi
-          python scripts/summarize_events.py play_events.jsonl --lives --out runs/play/lives.json
+          touch play.done
+      - name: Collect the per-life summary and the newest checkpoint (also when cancelled)
+        if: always()
+        shell: bash
+        run: |
+          touch play.done stream.stop
+          [ -f play_events.jsonl ] || exit 0
+          python scripts/summarize_events.py play_events.jsonl --lives --out runs/play/lives.json || true
           if [ -n "$LEARN" ]; then
-            python scripts/summarize_events.py play_events.jsonl --out runs/play/train_summary.json | head -3
+            python scripts/summarize_events.py play_events.jsonl --out runs/play/train_summary.json | head -3 || true
             mkdir -p runs/play/model
             c=$(ls -t runs/play/checkpoints/${ALGO}_*.zip 2>/dev/null | head -1)
-            [ -n "$c" ] && cp "$c" "runs/play/model/${ALGO}_final.zip" && echo "final checkpoint: $c"
+            [ -n "$c" ] && cp "$c" "runs/play/model/${ALGO}_final.zip" && echo "final checkpoint: $c" || echo "no checkpoint yet"
           fi
       - name: Encrypt the recordings (private)
         if: always()
