@@ -109,11 +109,18 @@ jobs:
         run: python scripts/windows_mobility_probe.py --game "$env:CU_GAME_DIR\CasualtiesUnknown.exe" --out runs/winbridge/mobility
       - name: Interaction probe (items, usables, containers, eating; scripted inputs; redacted)
         if: (success() || failure()) && (github.event_name != 'workflow_dispatch' || contains(fromJSON('["interaction","both"]'), inputs.probe))
-        timeout-minutes: 25
+        timeout-minutes: 40
         env:
           CUNEURAL_WATCH: Body,Limb,PlayerCamera,PreRunScript,TutorialHandler
         run: |
-          python scripts/windows_interaction_probe.py --game "$env:CU_GAME_DIR\CasualtiesUnknown.exe" --out runs/winbridge/eat --focus eat
+          # eating replication: items spawn at random distances, so retry on fresh expeditions
+          # (up to 4 launches) until one run reached an item and measured item trials
+          foreach ($i in 1..4) {
+            python scripts/windows_interaction_probe.py --game "$env:CU_GAME_DIR\CasualtiesUnknown.exe" --out "runs/winbridge/eat$i" --focus eat
+            Stop-Process -Name CasualtiesUnknown -Force -ErrorAction SilentlyContinue; Start-Sleep 5
+            $r = Get-Content "runs/winbridge/eat$i/report.json" -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
+            if ($r -and $r.trials.PSObject.Properties.Name -contains 'eat_summary_item') { "eat trials measured on launch $i"; break }
+          }
           Stop-Process -Name CasualtiesUnknown -Force -ErrorAction SilentlyContinue; Start-Sleep 5
           python scripts/windows_interaction_probe.py --game "$env:CU_GAME_DIR\CasualtiesUnknown.exe" --out runs/winbridge/interaction
       - name: Launcher GUI smoke (window opens and closes)

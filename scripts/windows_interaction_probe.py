@@ -183,6 +183,10 @@ def main():
             bite). Trials alternate between the nearest in-range loose item and empty space near the
             player (control). The inventory wheel is never opened. Public: vitals deltas only."""
             res = {"item": [], "control": []}
+            d0 = items(gs()).get("nearest_item")
+            if d0 is None or d0 > 35:
+                mark("eat_approach", distance=d0, in_range=False, skipped="nearest item too far for a scripted approach")
+                return
             d = walk_towards("item")
             mark("eat_approach", distance=d, in_range=d is not None and d <= (items(gs()).get("range") or 2.0))
             for i in range(max(n_item, n_ctrl)):
