@@ -51,3 +51,13 @@ PPO 비교용 패키지에는 낮은 학습률로 1,920스텝까지 학습한 �
 ```powershell
 powershell -NoProfile -STA -ExecutionPolicy Bypass -File .\scripts\start_windows.ps1 -ChooseGame -Checkpoint .\starter\1920-conservative\latest.zip -Out runs/local-exploration-conservative-1920
 ```
+
+## 화면 효과가 카메라 이동을 가릴 때 보상을 보류하는 모델
+
+보상 보정 패키지에는 기존 512스텝 모델과 `starter/red-guard/latest.zip` 모델이 들어 있습니다. 보정 모델을 선택하려면 아래처럼 별도 출력 폴더로 실행합니다. 실행기는 체크포인트의 프로필을 확인해 붉은 화면에서 카메라 보상을 보류하는 설정을 자동으로 이어갑니다.
+
+```powershell
+powershell -NoProfile -STA -ExecutionPolicy Bypass -File .\scripts\start_windows.ps1 -ChooseGame -Checkpoint .\starter\red-guard\latest.zip -Out runs/local-exploration-red-guard
+```
+
+더블클릭 기본 실행은 512스텝 모델을 사용합니다. 두 모델은 서로 다른 출력 폴더를 사용해야 합니다. [보상 보정과 검증 기록](verification.md)
