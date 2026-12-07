@@ -1,19 +1,10 @@
 {
  "minutes": 270,
  "jobs": [
-  {
-   "algo": "maskable",
-   "resume_run_id": "47662951255"
-  },
-  {
-   "algo": "recurrent_dynmask",
-   "resume_run_id": "47662951255"
-  },
-  {
-   "algo": "recurrent_masked",
-   "resume_run_id": "47662951255"
-  }
+  {"algo": "maskable", "resume_run_id": "47691657074"},
+  {"algo": "recurrent_dynmask", "resume_run_id": "47691657074"},
+  {"algo": "recurrent_masked", "resume_run_id": "47691657074"}
  ],
- "attempt": 6,
- "note": "all three resume from 47662951255. Reward rebalance from that run's evidence: every policy drifted to standing still (last episodes 1-2 cells) while fall-caused consciousness loss cost up to -1/step; vitals_step_cap 20->2 and novelty 0.2->0.4, the fall penalty itself unchanged."
+ "attempt": 7,
+ "note": "all three resume from 47691657074 (queued behind it). New: trapped-expedition restart. In 47691657074 maskable dug 56 units down in episode 1 and every later soft-reset episode started in that pit (1 cell, max_dist < 1). Two such episodes in a row now checkpoint, relaunch the game (fresh expedition) and resume. Reward unchanged."
 }
