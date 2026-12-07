@@ -17,6 +17,7 @@ on:
 permissions:
   contents: read
   actions: read
+  statuses: write   # live-stream health as a commit status (readable while the job runs)
 
 # own group: each job runs its own game on its own Windows VM, so it does not wait for training
 concurrency:
@@ -196,6 +197,10 @@ jobs:
             ( while [ ! -f stream.stop ]; do sleep 300
                 echo "stream status $(date -u +%T): $(cat runs/play/stream/status.json 2>/dev/null | python -c "import json,sys; s=json.load(sys.stdin); print({k: s.get(k) for k in ('state','pid','launches','faults','audio','frame','dup_frames','fps','speed','bitrate','connected_s')})" 2>/dev/null)"
                 python scripts/youtube_status.py 2>/dev/null | sed 's/^/youtube: /'
+                d=$(python -c "import json; s=json.load(open('runs/play/stream/status.json')); f=s.get('frame') or 0; print('%s frame=%s dup=%.2f audio=%s launches=%s faults=%s' % (s.get('state'), f, (s.get('dup_frames') or 0)/f if f else 0, s.get('audio'), s.get('launches'), sum((s.get('faults') or {}).values())))" 2>/dev/null || echo unknown)
+                st=pending; case "$d" in connected*) st=success;; backoff*) st=failure;; esac
+                gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" -f state=$st -f context="live-stream" \
+                  -f description="$(echo "$d" | cut -c1-138)" > /dev/null 2>&1 || true
               done ) &
             echo "live stream supervisor started"
           fi
