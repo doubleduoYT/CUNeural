@@ -621,7 +621,7 @@ namespace CUNeural.Bridge
                     var mp2 = Input.mousePosition;
                     cursorWorld = cam.ScreenToWorldPoint(new Vector3(mp2.x, mp2.y, -cam.transform.position.z));
                 }
-                Terrain(sb, pos, cursorWorld);
+                Safe(sb, "terrain", x => Terrain(x, pos, cursorWorld));
                 foreach (var s in BodySignals)
                     sb.Append(",").Append(Json.Str(s[0])).Append(":").Append(Json.Val(Read(body, bodyT, s[1])));
                 sb.Append(",\"limbs\":[");
@@ -639,7 +639,7 @@ namespace CUNeural.Bridge
                     }
                 }
                 sb.Append("]");
-                Items(sb, body, bodyT, pos);
+                Safe(sb, "items", x => Items(x, body, bodyT, pos));
                 sb.Append(",\"since_last\":{\"frames\":").Append(_accFrames)
                   .Append(",\"airborne_frames\":").Append(_accAirFrames)
                   .Append(",\"block_damage_calls\":").Append(_blockDamageCalls)
@@ -720,6 +720,15 @@ namespace CUNeural.Bridge
         }
 
         // what the game says about an item: edibility / use (ItemInfo via Item.Stats) and condition
+        // an optional section renders into its own buffer; an exception there (an object destroyed
+        // mid-read) drops only that section and reports it, instead of failing the whole state
+        static void Safe(StringBuilder sb, string name, Action<StringBuilder> section)
+        {
+            var part = new StringBuilder();
+            try { section(part); sb.Append(part.ToString()); }
+            catch (Exception e) { sb.Append(",\"").Append(name).Append("_error\":").Append(Json.Str(e.GetType().Name)); }
+        }
+
         void ItemStats(StringBuilder sb, string prefix, object it)
         {
             object st = Member(it, "Stats");

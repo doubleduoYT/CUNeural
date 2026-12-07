@@ -1,1 +1,1 @@
-{"note": "attempt 6: play stream fails to connect (10 launches, frame 0); 60 s RTMP push to read YouTube's error. Play stream is failing anyway, so no live connection is displaced.", "rtmp": true, "attempt": 6}
+{"note": "attempt 7: the play stream fails with silent audio too (17 launches, frame 0) while a plain RTMP push works; run the supervisor with the play job arguments to RTMPS for 90 s to read the fault", "rtmp": false, "supervisor": true, "attempt": 7}
