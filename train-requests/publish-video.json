@@ -1,0 +1,6 @@
+{
+ "owner_approved": true,
+ "run_id": "47720961321",
+ "algos": ["maskable", "recurrent_masked", "recurrent_dynmask"],
+ "note": "Owner approved publishing the latest real-game RL evaluation recordings (120-step play episode per trained model, run 47720961321) as standalone MP4 artifacts. Existing recordings only; no game files, weights or secrets."
+}
