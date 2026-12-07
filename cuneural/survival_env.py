@@ -148,7 +148,8 @@ class SurvivalEnv(gym.Env):
                 "disabled_terms": rinfo["disabled"], "source": state.get("source"),
                 "masked_refusals": self.masked_refusals,
                 # liveness only (for restart decisions in long play), never used for reward
-                "alive_signals": {"player_found": state.get("player_found"), "dead": state.get("dead")}}
+                "alive_signals": {"player_found": state.get("player_found"), "dead": state.get("dead"),
+                                  "pos_x": state.get("pos_x"), "pos_y": state.get("pos_y")}}
         truth = state.get("mock_truth")
         if truth:
             self.truth_left = self.truth_left or truth["left_start"]

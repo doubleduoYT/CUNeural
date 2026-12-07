@@ -84,6 +84,8 @@ class Supervisor:
         self.restart_now = False
         self._gh_t = 0.0
         self.forced_silent = False
+        self.silent_until = 0.0
+        self.silent_s = float(getattr(args, "audio_retry", 600) or 600)
 
     # ---- output ---------------------------------------------------------------------------
     def event(self, kind, **kw):
@@ -283,6 +285,14 @@ class Supervisor:
                 self.stop_ffmpeg()
                 self.fail_n = 0
                 continue
+            if self.forced_silent and time.time() > self.silent_until and self.connected_at \
+                    and self.control.get("audio", "game") != "silent":
+                self.forced_silent = False
+                self.settings.audio = "game"
+                self.faults.pop("dup_flood", None)
+                self.event("audio_restore", audio="game")
+                self.stop_ffmpeg()
+                continue
             fault = self.check(hist)
             if time.time() - status_t > 1:
                 self.write_status("connected" if self.connected_at else "connecting")
@@ -301,10 +311,14 @@ class Supervisor:
             self.event("fault", fault=name, exit_code=code, backoff_s=round(wait, 1), n=self.fail_n,
                        stderr_tail=tail[-400:])
             self.fail_n += 1
-            if name == "dup_flood" and self.faults[name] >= 2 and self.settings.audio == "game":
+            if name == "dup_flood" and self.faults[name] >= 2 and self.settings.audio == "game" and self.a.audio_device:
+                # temporary: game sound comes back after silent_s, doubling (cap 1 h) if it fails again
                 self.settings.audio = "silent"
                 self.forced_silent = True
-                self.event("audio_fallback", reason="screen capture starved with game sound", audio="silent")
+                self.silent_until = time.time() + self.silent_s
+                self.event("audio_fallback", reason="screen capture starved with game sound", audio="silent",
+                           retry_in_s=round(self.silent_s))
+                self.silent_s = min(3600.0, self.silent_s * 2)
             self.write_status("backoff")
             self.sleep_interruptible(wait)
         self.stop_ffmpeg()
@@ -332,6 +346,8 @@ def main():
     ap.add_argument("--stable-seconds", type=float, default=60)
     ap.add_argument("--backoff-base", type=float, default=2)
     ap.add_argument("--backoff-cap", type=float, default=120)
+    ap.add_argument("--audio-retry", type=float, default=600,
+                    help="after a forced silent fallback, try game sound again after this many seconds (doubles)")
     ap.add_argument("--dup-ratio", type=float, default=0.5, help="dup_flood above this duplicated-frame share")
     return Supervisor(ap.parse_args()).run()
 

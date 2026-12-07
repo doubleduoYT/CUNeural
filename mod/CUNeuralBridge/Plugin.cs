@@ -591,6 +591,15 @@ namespace CUNeural.Bridge
                 var body = bodies[0];
                 var pos = ((Component)body).transform.position;
                 sb.Append(",\"pos_x\":").Append(Json.Num(pos.x)).Append(",\"pos_y\":").Append(Json.Num(pos.y));
+                // liveness for long-play restarts (never reward): Body.alive / Body.conscious and the
+                // camera's death-screen flag; dead = not alive or death screen shown
+                object alive = Member(body, "alive"), conscious = Member(body, "conscious"), dscreen = null;
+                var pcT = T("PlayerCamera");
+                if (pcT != null) { var pcs = UnityEngine.Object.FindObjectsOfType(pcT); if (pcs.Length > 0) dscreen = Member(pcs[0], "didDeathScreen"); }
+                bool deadNow = (alive is bool && !(bool)alive) || (dscreen is bool && (bool)dscreen);
+                sb.Append(",\"alive\":").Append(Json.Val(alive)).Append(",\"conscious\":").Append(Json.Val(conscious))
+                  .Append(",\"death_screen\":").Append(Json.Val(dscreen))
+                  .Append(",\"dead\":").Append(alive == null && dscreen == null ? "null" : (deadNow ? "true" : "false"));
                 // Screen mapping for mouse aiming: normalized, top-left origin (same as capture).
                 var cam = Camera.main;
                 if (cam != null && Screen.width > 0 && Screen.height > 0)

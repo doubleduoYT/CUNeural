@@ -195,7 +195,9 @@ def main():
             trap_n = int(cfg.get("trapped_restart_episodes", 0))
             trapped = {"n": 0, "restart": False, "reason": None, "lost": 0, "life_steps": 0, "episodes": 0,
                        "cells": 0, "mined": 0, "max_dist": 0.0, "max_down": 0.0}
-            lost_steps_t = int(cfg.get("lost_restart_steps", 15))
+            from cuneural.liveness import Liveness
+            live = Liveness(lost_steps=int(cfg.get("lost_restart_steps", 15)),
+                            frozen_steps=int(cfg.get("frozen_restart_steps", 300)))
             ck = {"t": time.monotonic()}
 
             class Cb(BaseCallback):
@@ -216,11 +218,7 @@ def main():
                         trapped["max_down"] = max(trapped["max_down"], float(ep.get("max_down") or 0))
                     if args.long_play:
                         # learn while playing: the same liveness restarts as --long-play in play mode
-                        sig = info.get("alive_signals") or {}
-                        trapped["lost"] = trapped["lost"] + 1 if sig.get("player_found") is False else 0
-                        why = ("game_exited" if proc is not None and proc.poll() is not None else
-                               "dead" if sig.get("dead") is True else
-                               "player_lost" if trapped["lost"] >= lost_steps_t else None)
+                        why = live.update(info.get("alive_signals"), proc is not None and proc.poll() is not None)
                         if why:
                             trapped["restart"], trapped["reason"] = True, trapped["reason"] or why
                     if self.num_timesteps % 20 == 0 or "episode_stats" in info:
@@ -268,9 +266,11 @@ def main():
             # the game process exits, the bridge reports dead (liveness only, not reward), the
             # player is not found for LOST_STEPS steps in a row, or the expedition is trapped;
             # the caller (play-game workflow, GUI launcher) relaunches the game and continues.
-            lost_steps = int(cfg.get("lost_restart_steps", 15))
+            from cuneural.liveness import Liveness
+            live = Liveness(lost_steps=int(cfg.get("lost_restart_steps", 15)),
+                            frozen_steps=int(cfg.get("frozen_restart_steps", 300)))
             trap_n_play = int(cfg.get("trapped_restart_episodes", 0))
-            lost = trapped_eps = episodes = 0
+            trapped_eps = episodes = 0
             restart = None
             life = {"cells": 0, "mined": 0, "max_dist": 0.0, "max_down": 0.0}
             if args.record and cfg["backend"] == "game" and "private" not in Path(args.record).parts:
@@ -286,14 +286,7 @@ def main():
                 obs, r, term, trunc, info = env.step(action)
                 steps += 1
                 if args.long_play:
-                    sig = info.get("alive_signals") or {}
-                    lost = lost + 1 if sig.get("player_found") is False else 0
-                    if proc is not None and proc.poll() is not None:
-                        restart = "game_exited"
-                    elif sig.get("dead") is True:
-                        restart = "dead"
-                    elif lost >= lost_steps:
-                        restart = "player_lost"
+                    restart = live.update(info.get("alive_signals"), proc is not None and proc.poll() is not None)
                 if args.record and (not args.record_steps or steps <= args.record_steps):
                     import cv2
                     f = env.unwrapped.frame

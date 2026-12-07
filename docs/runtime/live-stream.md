@@ -23,7 +23,7 @@ Each check runs every second on ffmpeg's `-progress` report:
 | `frame_stall` | no new frame, or no report at all, for 15 s |
 | `data_stall` | no new bytes sent for 15 s |
 | `slow` | speed below 0.8× for 15 s |
-| `dup_flood` | more than 50 % of new frames are duplicates, which means the screen capture is starved. After two of these with game sound, the supervisor falls back to a silent track. |
+| `dup_flood` | more than 50 % of new frames are duplicates, which means the screen capture is starved. After two of these with game sound, the supervisor falls back to a silent track **for 10 minutes**, then tries game sound again (the wait doubles after each new fallback, up to 1 hour). Mock-tested with a fake ffmpeg: fallback → restore → fallback with 2× wait. Before this fix the fallback was permanent, which is a likely cause of sound only at the start of attempt 5 (not confirmed: the job log is unreadable while it runs). |
 
 Backoff is `min(120, 2 × 2^n)` s plus up to 20 % jitter. `n` resets after 60 s of healthy streaming. Control changes reconnect immediately.
 
