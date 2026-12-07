@@ -1,1 +1,1 @@
-{"note": "attempt 13: keeper loop + supervisor self-update on Windows (os.execv failed in play 47881117216); local sink only", "rtmp": false, "supervisor": false, "dup_experiment": false, "split_local": false, "ingest_analysis": false, "self_update_test": true, "attempt": 13}
+{"note": "attempt 14: keeper loop + supervisor self-update on Windows (os.execv failed in play 47881117216); local sink only", "rtmp": false, "supervisor": false, "dup_experiment": false, "split_local": false, "ingest_analysis": false, "self_update_test": true, "attempt": 14}

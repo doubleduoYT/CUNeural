@@ -187,6 +187,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           grep -q '"self_update_test": *true' train-requests/stream-test.json || { echo "skipped"; exit 0; }
+          set +e +o pipefail   # as in the play job: a supervisor exit code must not end the keeper loop
           export PATH="$PATH:/c/ProgramData/chocolatey/bin"
           real=$(ls /c/ProgramData/chocolatey/lib/ffmpeg*/tools/*/bin/ffmpeg.exe 2>/dev/null | head -1)
           [ -n "$real" ] && export FFMPEG_BIN="$(cygpath -w "$real")"
