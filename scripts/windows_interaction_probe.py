@@ -40,6 +40,8 @@ def main():
     ap.add_argument("--config", default="configs/cu-1.0.1-windows-exploration.json")
     ap.add_argument("--out", default="runs/interaction")
     ap.add_argument("--port", type=int, default=47800)
+    ap.add_argument("--focus", default="all", choices=["all", "eat"],
+                    help="eat: only the controlled eating replication (right-click on an in-range item vs on empty space)")
     args = ap.parse_args()
     import pyautogui
     from PIL import Image
@@ -176,6 +178,49 @@ def main():
                     "near_usable": (i1.get("near_usable") or 0) - (i0.get("near_usable") or 0),
                     **{k: round((s1.get(k) or 0) - (s0.get(k) or 0), 3) for k in VITALS}}
 
+        def eat_replication(n_item=6, n_ctrl=4):
+            """Controlled test of probe v2's finding (right-click on an in-range food item took a
+            bite). Trials alternate between the nearest in-range loose item and empty space near the
+            player (control). The inventory wheel is never opened. Public: vitals deltas only."""
+            res = {"item": [], "control": []}
+            d = walk_towards("item")
+            mark("eat_approach", distance=d, in_range=d is not None and d <= (items(gs()).get("range") or 2.0))
+            for i in range(max(n_item, n_ctrl)):
+                for arm in ("item", "control"):
+                    if len(res[arm]) >= (n_item if arm == "item" else n_ctrl):
+                        continue
+                    s = gs(); it = items(s)
+                    if arm == "item":
+                        if (it.get("nearest_item") or 99) > (it.get("range") or 2.0):
+                            if walk_towards("item", budget=40) is None:
+                                continue
+                            s = gs(); it = items(s)
+                            if (it.get("nearest_item") or 99) > (it.get("range") or 2.0):
+                                continue
+                        aim_world(it["nearest_item_pos"], tol=0.2)
+                    else:
+                        px, py = s.get("pos_x") or 0.0, s.get("pos_y") or 0.0
+                        aim_world((px, py + 3.5), tol=0.4)      # air above the head: no item there
+                    s0 = gs(); act(("mouse", "right", 0.15)); time.sleep(1.5); s1 = gs()
+                    name = f"eat_{arm}_{len(res[arm])}"
+                    raw[name] = {"before": s0, "after": s1}
+                    shot(name)
+                    dd = diff(s0, s1)
+                    res[arm].append(dd)
+                    mark(name, distance=items(s0).get("nearest_item") if arm == "item" else None, **dd)
+            for arm, rows in res.items():
+                if rows:
+                    mark(f"eat_summary_{arm}", n=len(rows),
+                         hunger_jumps=sum(r["hunger"] >= 1.0 for r in rows),
+                         thirst_jumps=sum(r["thirst"] >= 1.0 for r in rows),
+                         hunger_mean=round(sum(r["hunger"] for r in rows) / len(rows), 3),
+                         thirst_mean=round(sum(r["thirst"] for r in rows) / len(rows), 3))
+
+        if args.focus == "eat":
+            eat_replication()
+            rep["ok"] = True
+            raise StopIteration
+
         candidates = [("mouse", "left", 0.15), ("mouse", "left", 1.0), ("mouse", "right", 0.15),
                       ("key", "e", 0.15), ("key", "f", 0.15), ("key", "q", 0.15), ("drag", "player", 0.6)]
         # nearest first: the usable (e.g. a button) is often a few units from the start
@@ -216,6 +261,8 @@ def main():
                 shot(name)
                 mark(name, **diff(s0, s1))
         rep["ok"] = True
+    except StopIteration:
+        pass
     except Exception as e:  # noqa: BLE001
         rep["error"] = f"{type(e).__name__}: {str(e)[:300]}"
         print(rep["error"], file=sys.stderr)

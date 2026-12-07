@@ -8,7 +8,7 @@ name: bridge-windows
 on:
   push:
     branches: [claude/survival-upgrade]
-    paths: [.github/workflows/bridge-windows.yml, mod/**, scripts/windows_*_probe.py, configs/cu-1.0.1-windows-survival.json, scripts/encrypt_private.sh, scripts/run_survival.py, cuneural/survival_env.py, cuneural/launcher.py, scripts/launcher_selftest.py, windows/**]
+    paths: [.github/workflows/bridge-windows.yml, mod/**, scripts/windows_*_probe.py, configs/cu-1.0.1-windows-survival.json, scripts/encrypt_private.sh, scripts/run_survival.py, cuneural/survival_env.py, cuneural/launcher.py, scripts/launcher_selftest.py, windows/**, '!windows/setup_virtual_audio.ps1']
   workflow_dispatch:
     inputs:
       probe:
@@ -112,7 +112,10 @@ jobs:
         timeout-minutes: 25
         env:
           CUNEURAL_WATCH: Body,Limb,PlayerCamera,PreRunScript,TutorialHandler
-        run: python scripts/windows_interaction_probe.py --game "$env:CU_GAME_DIR\CasualtiesUnknown.exe" --out runs/winbridge/interaction
+        run: |
+          python scripts/windows_interaction_probe.py --game "$env:CU_GAME_DIR\CasualtiesUnknown.exe" --out runs/winbridge/eat --focus eat
+          Stop-Process -Name CasualtiesUnknown -Force -ErrorAction SilentlyContinue; Start-Sleep 5
+          python scripts/windows_interaction_probe.py --game "$env:CU_GAME_DIR\CasualtiesUnknown.exe" --out runs/winbridge/interaction
       - name: Launcher GUI smoke (window opens and closes)
         if: success() || failure()
         timeout-minutes: 3

@@ -75,3 +75,14 @@ jobs:
           # the silent baseline (nothing playing)
           ffmpeg -hide_banner -loglevel error -f dshow -i "audio=$env:AUDIO_DEV" -t 3 -y quiet.wav
           ffmpeg -hide_banner -i quiet.wav -af volumedetect -f null - 2>&1 | Select-String 'mean_volume|max_volume'
+      - name: Audio capture check, WASAPI loopback of the default output (Python soundcard)
+        if: always() && steps.audio.outputs.device != 'none' && steps.audio.outputs.device != ''
+        shell: pwsh
+        run: |
+          $env:PATH += ';C:\ProgramData\chocolatey\bin'
+          python -m pip install -q soundcard numpy
+          if (-not (Test-Path tone.wav)) { ffmpeg -hide_banner -loglevel error -f lavfi -i "sine=frequency=440:duration=10" -y tone.wav }
+          $play = Start-Job { param($f) (New-Object Media.SoundPlayer $f).PlaySync() } -ArgumentList (Resolve-Path tone.wav).Path
+          python scripts/audio_loopback_check.py --seconds 6
+          Wait-Job $play -Timeout 20 | Out-Null
+          python scripts/audio_loopback_check.py --seconds 3 --label silence

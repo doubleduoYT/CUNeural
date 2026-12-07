@@ -1,1 +1,1 @@
-{"note": "audio check: install a virtual audio device on the runner, play a test tone, record it and measure the level. No RTMP push (the live play stream is using the key).", "rtmp": false, "attempt": 3}
+{"note": "audio check: install a virtual audio device on the runner, play a test tone, record it and measure the level. Attempt 4: allow capture privacy and add a WASAPI loopback check. No RTMP push (the live play stream is using the key).", "rtmp": false, "attempt": 4}

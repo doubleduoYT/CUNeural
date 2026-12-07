@@ -44,6 +44,19 @@ Write-Host "driver setup exit $($p.ExitCode)"
 Start-Sleep -Seconds 5
 Restart-Service -Name Audiosrv -Force -ErrorAction SilentlyContinue
 
+# Capture privacy: Windows blocks recording devices for desktop apps unless microphone access is allowed
+# (ffmpeg's dshow then fails with "Could not find output pin from audio only capture device").
+$cs = 'SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone'
+foreach ($k in "HKLM:\$cs", "HKCU:\$cs", "HKCU:\$cs\NonPackaged") {
+    New-Item -Path $k -Force | Out-Null
+    Set-ItemProperty -Path $k -Name Value -Value 'Allow'
+}
+$pol = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy'
+New-Item -Path $pol -Force | Out-Null
+Set-ItemProperty -Path $pol -Name LetAppsAccessMicrophone -Value 1 -Type DWord
+Restart-Service -Name Audiosrv -Force -ErrorAction SilentlyContinue
+Write-Host 'microphone access allowed (capture privacy)'
+
 Get-PnpDevice -Class AudioEndpoint -ErrorAction SilentlyContinue |
     ForEach-Object { Write-Host "endpoint: $($_.FriendlyName) [$($_.Status)]" }
 
