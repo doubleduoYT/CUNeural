@@ -379,6 +379,7 @@ class Supervisor:
         if not self.dest:
             self.event("no_destination", hint=f"set {self.a.key_env} or --url")
             return 2
+        self.refresh_control_from_repo()   # the branch's control first, so a restart does not see a stale change
         self.read_control()
         hist = deque()
         status_t = 0.0

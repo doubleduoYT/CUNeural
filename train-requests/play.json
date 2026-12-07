@@ -6,17 +6,17 @@
  "policies": [
   {
    "algo": "maskable",
-   "run_id": "47874965679"
+   "run_id": "47881117216"
   },
   {
    "algo": "recurrent_masked",
-   "run_id": "47874965679"
+   "run_id": "47881117216"
   },
   {
    "algo": "recurrent_dynmask",
-   "run_id": "47874965679"
+   "run_id": "47881117216"
   }
  ],
- "note": "Owner request: long real-game play that keeps learning, automatic relaunch, and a YouTube live stream with game sound. Attempt 8 resumes from attempt 7's models (47874965679). New: the stream's split mode (screen capture in its own ffmpeg; 0.3 % duplicate frames with game sound on the runner, 47879783463) and supervisor self-update via stream-control.json supervisor_rev, so later stream fixes need no play restart.",
- "attempt": 8
+ "note": "Owner request: long real-game play that keeps learning, automatic relaunch, and a YouTube live stream with game sound. Attempt 9 resumes from attempt 8's models (47881117216). Attempt 8 streamed 20 min without faults (split mode, game sound, 3 % duplicates), but YouTube showed no picture; the encoder was Constrained Baseline (ultrafast) and is now High (veryfast, CBR). Its self-update via os.execv failed on Windows and stopped the stream; the supervisor now runs in a keeper loop and self-update exits instead (verified on Windows, stream-test 47889017928).",
+ "attempt": 9
 }
