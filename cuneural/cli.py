@@ -140,7 +140,8 @@ def train(args, config, base, metadata):
     try:
         if args.checkpoint:
             previous = json.loads(args.checkpoint.with_suffix(".json").read_text())
-            if previous != metadata:
+            seed_metadata = getattr(args, "unguarded_seed_metadata", None)
+            if previous != metadata and (seed_metadata is None or previous != seed_metadata):
                 raise ValueError("Checkpoint and profile differ.")
             agent = algorithm.load(
                 args.checkpoint, env=env, device=args.device,
@@ -421,6 +422,7 @@ def main():
     parser.add_argument("--seconds", type=float, default=0)
     parser.add_argument("--episodes", type=int, default=10)
     parser.add_argument("--save-every", type=int, default=1024)
+    parser.add_argument("--guard-red-progress", action="store_true", help="Pause camera coverage during a calibrated red overlay.")
     parser.add_argument("--ppo-overrides", type=Path, help="Training-only JSON with learning_rate and target_kl.")
     parser.add_argument("--rolling", action="store_true", help="Maintain one checkpoint and end the training session on capture loss.")
     parser.add_argument("--single-episode", action="store_true", help="End a recording at the first episode boundary.")
@@ -446,6 +448,13 @@ def main():
         "backend": config["backend"], "stage": config["stage"], "model": args.model,
         "profile_sha256": fingerprint(config, base),
     }
+    args.unguarded_seed_metadata = None
+    if args.guard_red_progress:
+        if config["backend"] != "vision" or config.get("scenario") != "exploration":
+            parser.error("--guard-red-progress requires the calibrated exploration profile.")
+        args.unguarded_seed_metadata = metadata.copy()
+        config["vision"]["guard_red_progress"] = True
+        metadata["profile_sha256"] = fingerprint(config, base)
     if args.command == "preflight":
         env = Survivor(config, base)
         try:

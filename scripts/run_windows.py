@@ -116,8 +116,9 @@ def main():
             return
         tutorial = Path("configs/cu-1.0.1-windows-training.json")
         scenario = os.environ.get("SCENARIO")
-        expedition = scenario in {"expedition", "exploration", "exploration-eval"}
-        exploration = scenario in {"exploration", "exploration-eval"}
+        guarded = scenario == "exploration-guarded"
+        exploration = guarded or scenario in {"exploration", "exploration-eval"}
+        expedition = exploration or scenario == "expedition"
         profile = Path("private/profile/vision.json")
         if not profile.is_file():
             if profile.parent.exists():
@@ -129,6 +130,7 @@ def main():
         base = (
             sys.executable, "-m", "cuneural.cli", "{command}", "--config", str(profile),
             "--out", str(out), "--model", model,
+            *(("--guard-red-progress",) if guarded else ()),
         )
 
         def cli(command, *options):

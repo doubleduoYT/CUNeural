@@ -9,7 +9,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .exploration import ScreenExploration
+from .exploration import ScreenExploration, red_overlay
 from .vision_signatures import matches
 
 
@@ -194,7 +194,8 @@ class Vision:
                 self.last_state = state
                 if self.exploration:
                     self.exploration.reset()
-                    self.exploration.observe(frame)
+                    if not (self.settings.get("guard_red_progress") and red_overlay(frame)):
+                        self.exploration.observe(frame)
                 return frame, {"detected": state}
             for route in routes:
                 trigger = route["when"]
@@ -224,12 +225,17 @@ class Vision:
         injury = state.get("injury", False) and not self.last_state.get("injury", False)
         self.last_state = state
         stall = calibrated = False
+        guard = self.settings.get("guard_red_progress", False)
+        if guard:
+            state["red_overlay"] = state["playing"] and red_overlay(frame)
         if self.exploration:
-            if state["playing"]:
+            if state["playing"] and not state.get("red_overlay"):
                 novel, stall, calibrated = self.exploration.observe(
                     frame, horizontal_input=bool({"a", "d"}.intersection(action.get("keys", [])))
                 )
                 progress += novel
+            elif state.get("red_overlay"):
+                self.exploration.pause()
             else:
                 self.exploration.previous = None
         return frame, {

@@ -5,6 +5,13 @@ import cv2
 import numpy as np
 
 
+def red_overlay(frame):
+    """Detect broad red tint in the world view, excluding the HUD."""
+    sample = frame[:frame.shape[0] * 15 // 16:12, ::12].astype(np.int16)
+    blue, green, red = np.moveaxis(sample, -1, 0)
+    return bool(((red >= 50) & (red - green >= 40) & (red - blue >= 40)).mean() > 0.35)
+
+
 class ScreenExploration:
     def __init__(self, cell=24, capacity=75):
         self.cell = cell
@@ -15,6 +22,10 @@ class ScreenExploration:
         self.previous = None
         self.position = np.zeros(2)
         self.visited = {(0, 0)}
+        self.stalled = 0
+
+    def pause(self):
+        self.previous = None
         self.stalled = 0
 
     def observe(self, frame, horizontal_input=False):

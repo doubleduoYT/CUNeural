@@ -8,7 +8,7 @@ on:
         default: mock
       scenario:
         type: choice
-        options: [training, expedition, exploration, exploration-eval, local-smoke, local-soak]
+        options: [training, expedition, exploration, exploration-guarded, exploration-eval, local-smoke, local-soak]
         default: training
       model:
         type: choice
