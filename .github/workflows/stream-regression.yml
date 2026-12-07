@@ -1,0 +1,115 @@
+# Stream-fault regression on the real game (owner request): a stream fault must not disturb the
+# game or training. Real game + real-game PPO training (fresh MaskablePPO, research copy) + the real
+# desktop / virtual-cable audio capture + Windows ffmpeg via scripts/stream_supervisor.py, pushing to a
+# LOCAL RTMP sink on the runner (never YouTube; the live stream keeps the key). Faults: ffmpeg killed,
+# sink down 20 s (connection failures, exponential backoff), ffmpeg frozen (frame stall), control
+# change (reconnect + silent audio + 1500 kbps). Also the encoding validation file on real inputs.
+# Bounded: one job, 50 minutes. Requested by committing train-requests/stream-regression.json.
+name: stream-regression
+
+on:
+  push:
+    branches: [claude/survival-upgrade]
+    paths: [train-requests/stream-regression.json]
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    runs-on: windows-2025
+    timeout-minutes: 50
+    env:
+      GAME_SHA256: 06864e335eed2cf8dc7faa7eee577297303b800f1e2b51e54bdfe1891744b431
+      PYTHONPATH: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install Python deps
+        run: |
+          python -m pip install -q --index-url https://download.pytorch.org/whl/cpu torch==2.7.1
+          python -m pip install -q -r requirements.txt pillow
+      - name: Fetch private game (secret URL, sha256-verified, outside the workspace)
+        shell: bash
+        env:
+          CU_GAME_URL: ${{ secrets.CU_GAME_URL }}
+        run: |
+          set -euo pipefail
+          [ -n "${CU_GAME_URL:-}" ] || { echo "::error::CU_GAME_URL not set"; exit 1; }
+          dest="$RUNNER_TEMP/game"; mkdir -p "$dest"
+          python - <<'PY'
+          import gdown, os, re, sys
+          u = os.environ["CU_GAME_URL"]
+          m = re.search(r"/d/([A-Za-z0-9_-]{10,})", u) or re.search(r"[?&]id=([A-Za-z0-9_-]{10,})", u)
+          if not m: sys.exit("no Drive file id in CU_GAME_URL")
+          out = gdown.download(id=m.group(1), output=os.path.join(os.environ["RUNNER_TEMP"], "game.zip"), quiet=True)
+          sys.exit(0 if out else "download failed")
+          PY
+          echo "$GAME_SHA256  $RUNNER_TEMP/game.zip" | sha256sum -c -
+          python -c "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None; z.extractall(sys.argv[2])" "$RUNNER_TEMP/game.zip" "$dest"
+          rm -f "$RUNNER_TEMP/game.zip"
+          echo "CU_GAME_SRC=$dest/Casualties Unknown" >> "$GITHUB_ENV"
+      - name: Research copy + BepInEx + bridge (windows/install_bridge.ps1)
+        shell: pwsh
+        run: |
+          & windows\install_bridge.ps1 -Game "$env:CU_GAME_SRC\CasualtiesUnknown.exe" -Dest "$env:RUNNER_TEMP\rc" | Select-Object -Last 1
+          "CU_GAME_EXE=$env:RUNNER_TEMP\rc\CasualtiesUnknown.exe" | Out-File -Append $env:GITHUB_ENV
+      - name: ffmpeg + virtual audio device
+        id: audio
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { choco install ffmpeg -y --no-progress | Out-Null }
+          $env:PATH += ';C:\ProgramData\chocolatey\bin'
+          $dev = & windows\setup_virtual_audio.ps1 | Select-Object -Last 1
+          "audio device: $dev"
+          "device=$dev" | Out-File -Append $env:GITHUB_OUTPUT
+      - name: Encoding validation on the real inputs (file; ffprobe + full decode)
+        shell: bash
+        env:
+          AUDIO_DEV: ${{ steps.audio.outputs.device }}
+        run: |
+          export PATH="$PATH:/c/ProgramData/chocolatey/bin"
+          python - <<'PY'
+          import json, os, subprocess
+          from cuneural.stream import StreamSettings, ffmpeg_args, validate_file
+          dev = os.environ.get("AUDIO_DEV", "")
+          dev = "" if dev in ("", "none") else dev
+          for name, s in (("default", StreamSettings()), ("control_480p_1500k_silent",
+                          StreamSettings.from_control({"width": 854, "height": 480, "video_kbps": 1500, "audio": "silent"}))):
+              args = ffmpeg_args("desktop", dev or None, s, f"{name}.flv", progress=f"{name}.progress", seconds=15)
+              r = subprocess.run(args, capture_output=True, text=True, timeout=180)
+              rep = validate_file(f"{name}.flv", s)
+              rep["ffmpeg_rc"] = r.returncode
+              print("validation", name, json.dumps(rep))
+          PY
+      - name: Stream-fault regression with real-game training
+        shell: bash
+        env:
+          AUDIO_DEV: ${{ steps.audio.outputs.device }}
+        run: |
+          export PATH="$PATH:/c/ProgramData/chocolatey/bin"
+          real=$(ls /c/ProgramData/chocolatey/lib/ffmpeg*/tools/*/bin/ffmpeg.exe 2>/dev/null | head -1)
+          [ -n "$real" ] && export FFMPEG_BIN="$(cygpath -w "$real")"
+          dev="$AUDIO_DEV"; [ "$dev" = none ] && dev=""
+          python scripts/stream_regression.py --video desktop --audio-device "$dev" --out runs/sreg --warmup 150 --window 90 \
+            --ckpt-dir runs/sreg/train/checkpoints \
+            --train-cmd "python scripts/run_survival.py --config configs/cu-1.0.1-windows-survival.json --mode train --algo maskable --steps 1000000 --checkpoint-every 64 --checkpoint-minutes 1 --game \"$CU_GAME_EXE\" --run-dir runs/sreg/train"
+      - name: Report (derived numbers only)
+        if: always()
+        shell: bash
+        run: |
+          cat runs/sreg/report.json 2>/dev/null || echo "no report"
+          grep -E '"event": "(fault|connected|control_change|launch)"' runs/sreg/stream_events.jsonl 2>/dev/null | cut -c1-260 | tail -30
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stream-regression-${{ github.run_id }}
+          path: |
+            runs/sreg/report.json
+            runs/sreg/stream_events.jsonl
+            runs/sreg/stream_status.json
+          retention-days: 30
+          if-no-files-found: warn

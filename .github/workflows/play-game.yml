@@ -138,6 +138,25 @@ jobs:
           $dev = & windows\setup_virtual_audio.ps1 | Select-Object -Last 1
           "stream audio device: $dev"
           "STREAM_AUDIO=$dev" | Out-File -Append $env:GITHUB_ENV
+      - name: Stream preflight (live encoding settings on the real inputs, to a file; ffprobe + full decode)
+        if: needs.plan.outputs.stream == matrix.algo
+        shell: bash
+        run: |
+          export PATH="$PATH:/c/ProgramData/chocolatey/bin"
+          ffmpeg -hide_banner -protocols 2>/dev/null | grep -qx "  rtmps" && echo "ffmpeg: rtmps supported" || echo "::warning::ffmpeg lacks rtmps"
+          python - <<'PY'
+          import json, os, subprocess
+          from cuneural.stream import StreamSettings, ffmpeg_args, validate_file
+          s = StreamSettings()
+          dev = os.environ.get("STREAM_AUDIO", "")
+          dev = "" if dev in ("", "none") else dev
+          args = ffmpeg_args("desktop", dev or None, s, "preflight.flv", progress="preflight.progress", seconds=12)
+          r = subprocess.run(args, capture_output=True, text=True, timeout=120)
+          rep = validate_file("preflight.flv", s)
+          rep["ffmpeg_rc"] = r.returncode
+          rep["audio_input"] = "game (virtual cable)" if dev else "silent"
+          print("stream preflight:", json.dumps(rep))
+          PY
       - name: Long play (relaunch after every death / lost player / trapped expedition / crash)
         shell: bash
         env:
@@ -145,55 +164,37 @@ jobs:
           CUNEURAL_WATCH: Body,Limb,PlayerCamera,PreRunScript,TutorialHandler
           STREAM: ${{ needs.plan.outputs.stream == matrix.algo && '1' || '' }}
           YT_STREAM_KEY: ${{ secrets.YT_STREAM_KEY }}
+          YT_OAUTH_CLIENT_ID: ${{ secrets.YT_OAUTH_CLIENT_ID }}
+          YT_OAUTH_CLIENT_SECRET: ${{ secrets.YT_OAUTH_CLIENT_SECRET }}
+          YT_OAUTH_REFRESH_TOKEN: ${{ secrets.YT_OAUTH_REFRESH_TOKEN }}
         run: |
           set +e +o pipefail
           if [ -n "$STREAM" ]; then
             [ -n "${YT_STREAM_KEY:-}" ] || { echo "::error::secret YT_STREAM_KEY is not set"; exit 1; }
             export PATH="$PATH:/c/ProgramData/chocolatey/bin"
-            # Live stream of the whole play (owner request): the runner desktop, which shows only the
-            # game window. The key comes from the secret (masked in logs); ffmpeg output stays in a
-            # local file that is never uploaded. Restarted if it drops; stopped when the play ends.
-            # game sound through the virtual cable when it was set up, else a silent track
-            # Stream control without touching the play/learning (owner request): every 60 s read
-            # train-requests/stream-control.json from the branch; a new "reconnect" number restarts only
-            # ffmpeg, and "audio": "silent" | "game" picks the track for the next connection.
-            ctl() { gh api "repos/$GITHUB_REPOSITORY/contents/train-requests/stream-control.json?ref=$GITHUB_REF_NAME" \
-                      --jq .content 2>/dev/null | base64 -d 2>/dev/null; }
-            ctl0=$(ctl | python -c "import json,sys; print(json.load(sys.stdin).get('reconnect', 0))" 2>/dev/null || echo 0)
-            ( while [ ! -f stream.stop ]; do sleep 60
-                c=$(ctl)
-                n=$(echo "$c" | python -c "import json,sys; print(json.load(sys.stdin).get('reconnect', 0))" 2>/dev/null || echo "$ctl0")
-                a=$(echo "$c" | python -c "import json,sys; print(json.load(sys.stdin).get('audio', 'game'))" 2>/dev/null || echo game)
-                echo "$a" > stream.audio
-                if [ "$n" != "$ctl0" ]; then
-                  ctl0=$n; echo "stream control $(date -u +%T): reconnect $n requested (audio $a)"
-                  taskkill //F //IM ffmpeg.exe > /dev/null 2>&1 || true
-                fi
-              done ) &
-            (
-              while [ ! -f stream.stop ]; do
-                if [ "$(cat stream.audio 2>/dev/null || echo game)" != silent ] && [ -n "${STREAM_AUDIO:-}" ] && [ "$STREAM_AUDIO" != none ]; then
-                  AIN=(-f dshow -i "audio=$STREAM_AUDIO"); echo "stream audio: game sound"
-                else
-                  AIN=(-f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100); echo "stream audio: silent"
-                fi
-                ffmpeg -hide_banner -loglevel error -progress "$RUNNER_TEMP/stream.progress" -stats_period 30 \
-                  -f gdigrab -framerate 30 -draw_mouse 0 -i desktop \
-                  "${AIN[@]}" -af aresample=async=1 \
-                  -vf "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2" \
-                  -c:v libx264 -preset ultrafast -tune zerolatency -b:v 2500k -maxrate 2500k -bufsize 5000k \
-                  -r 30 -fps_mode cfr -pix_fmt yuv420p -g 60 -c:a aac -b:a 128k -ar 44100 \
-                  -f flv "rtmp://a.rtmp.youtube.com/live2/${YT_STREAM_KEY}" >> "$RUNNER_TEMP/stream.log" 2>&1
-                echo "stream ffmpeg exited ($?) at $(date -u +%T); reconnecting; last ffmpeg lines (key removed):"
-                tail -3 "$RUNNER_TEMP/stream.log" | sed "s#${YT_STREAM_KEY}#<key>#g" | cut -c1-200
-                sleep 5
-              done
-            ) &
-            # public log: encoder fps / speed every 5 minutes (no key in the progress file)
+            # Live stream (owner request) as a separate supervised process (scripts/stream_supervisor.py):
+            # it only starts / watches / restarts its own ffmpeg; the game and the training below never
+            # wait for it. Watchdog: ffmpeg exit, connect failure, frame stall, data stall, slow encode ->
+            # reconnect with exponential backoff. RTMPS ingest. Owner control without stopping the play:
+            # train-requests/stream-control.json (reconnect, enabled, audio, width/height, fps, video_kbps).
+            # The key is only in the environment and is redacted from every line it prints.
+            mkdir -p runs/play/stream
+            # the real ffmpeg binary, not the Chocolatey shim (the supervisor stops exactly what it started)
+            real=$(ls /c/ProgramData/chocolatey/lib/ffmpeg*/tools/*/bin/ffmpeg.exe 2>/dev/null | head -1)
+            [ -n "$real" ] && export FFMPEG_BIN="$(cygpath -w "$real")" && echo "ffmpeg binary: real (not the shim)"
+            dev=""; [ -n "${STREAM_AUDIO:-}" ] && [ "$STREAM_AUDIO" != none ] && dev="$STREAM_AUDIO"
+            python scripts/stream_supervisor.py --video desktop --audio-device "$dev" \
+              --control runs/play/stream/control.json \
+              --control-gh "$GITHUB_REPOSITORY:train-requests/stream-control.json@$GITHUB_REF_NAME" \
+              --status runs/play/stream/status.json --events runs/play/stream/events.jsonl --stop-file stream.stop \
+              < /dev/null 2>> runs/play/stream/supervisor.err | sed -u 's/^/stream: /' &
+            # public log every 5 minutes: supervisor status (no key) and, if OAuth secrets exist, YouTube's
+            # own broadcast / stream status
             ( while [ ! -f stream.stop ]; do sleep 300
-                [ -f "$RUNNER_TEMP/stream.progress" ] && echo "stream $(date -u +%T): $(grep -E '^(frame|fps|speed|drop_frames|dup_frames|progress)=' "$RUNNER_TEMP/stream.progress" | tail -6 | tr '\n' ' ')"
+                echo "stream status $(date -u +%T): $(cat runs/play/stream/status.json 2>/dev/null | python -c "import json,sys; s=json.load(sys.stdin); print({k: s.get(k) for k in ('state','pid','launches','faults','frame','fps','speed','bitrate','connected_s')})" 2>/dev/null)"
+                python scripts/youtube_status.py 2>/dev/null | sed 's/^/youtube: /'
               done ) &
-            echo "live stream started"
+            echo "live stream supervisor started"
           fi
           m=$(find runs/model -name "${ALGO}_final.zip" | head -1)
           [ -n "$m" ] || m=$(find runs/model -name "${ALGO}_*.zip" | sort -V | tail -1)
@@ -228,8 +229,8 @@ jobs:
             sleep 5
           done
           if [ -n "$STREAM" ]; then
-            touch stream.stop; taskkill //F //IM ffmpeg.exe > /dev/null 2>&1 || true
-            echo "live stream stopped; ffmpeg error lines: $(grep -c . "$RUNNER_TEMP/stream.log" 2>/dev/null || echo 0)"
+            touch stream.stop; sleep 8
+            echo "live stream stopped: $(cat runs/play/stream/status.json 2>/dev/null | head -c 400)"
           fi
           touch play.done
       - name: Collect the per-life summary and the newest checkpoint (also when cancelled)

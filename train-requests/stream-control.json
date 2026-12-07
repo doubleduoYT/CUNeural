@@ -1,1 +1,10 @@
-{"reconnect": 0, "audio": "game", "note": "Live stream control read by the running play job every 60 s: raise reconnect to restart only ffmpeg (the play and the learning keep running); audio game|silent applies from the next connection."}
+{
+ "reconnect": 0,
+ "enabled": true,
+ "audio": "game",
+ "width": 1280,
+ "height": 720,
+ "fps": 30,
+ "video_kbps": 2500,
+ "note": "Read by the running stream supervisor every 60 s; changes restart only ffmpeg (game and learning keep running). reconnect: raise to force a new connection. enabled: false stops streaming. audio: game | silent. width x height: 1280x720, 854x480, 1920x1080 or 640x360. fps: 24/25/30/60. video_kbps: 500-9000."
+}
