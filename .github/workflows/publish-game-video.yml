@@ -1,0 +1,87 @@
+# Publish an EXISTING real-game evaluation recording as a standalone MP4 artifact, only on
+# the owner's explicit approval (train-requests/publish-video.json, "owner_approved": true).
+# The recording sits encrypted in a game-model artifact; it is decrypted here with the
+# owner-provided secret CU_DIAG_PRIVATE_KEY. Only *.mp4 members are extracted; weights, raw
+# diagnostics and keys never leave the job. Each MP4 is checked (exists, ffprobe stream,
+# full decode) before upload. Bounded: <=3 sources, 30-minute timeout.
+name: publish-game-video
+
+on:
+  push:
+    branches: [claude/survival-upgrade]
+    paths: [train-requests/publish-video.json]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        algo: [maskable, recurrent_masked, recurrent_dynmask]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the request
+        id: r
+        run: |
+          python3 - <<'PY'
+          import json, os, re, sys
+          r = json.load(open("train-requests/publish-video.json"))
+          if r.get("owner_approved") is not True: sys.exit("owner approval missing")
+          rid = str(r["run_id"])
+          if not re.fullmatch(r"[0-9]+", rid): sys.exit("bad run_id")
+          if os.environ["ALGO"] not in r.get("algos", []): print("skip"); rid = ""
+          open(os.environ["GITHUB_OUTPUT"], "a").write(f"run={rid}\n")
+          PY
+        env:
+          ALGO: ${{ matrix.algo }}
+      - name: Download the encrypted recording
+        if: steps.r.outputs.run != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: game-model-${{ matrix.algo }}-${{ steps.r.outputs.run }}
+          run-id: ${{ steps.r.outputs.run }}
+          github-token: ${{ github.token }}
+          path: src
+      - name: Decrypt, keep only the MP4, verify
+        if: steps.r.outputs.run != ''
+        env:
+          KEY: ${{ secrets.CU_DIAG_PRIVATE_KEY }}
+          ALGO: ${{ matrix.algo }}
+          RUN: ${{ steps.r.outputs.run }}
+        run: |
+          set -euo pipefail
+          [ -n "${KEY:-}" ] || { echo "::error::secret CU_DIAG_PRIVATE_KEY is not set"; exit 1; }
+          umask 077; t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+          printf '%s\n' "$KEY" > "$t/k.pem"
+          k=$(find src -name private_diagnostics.key.enc | head -1); d=$(find src -name private_diagnostics.tgz.enc | head -1)
+          [ -n "$k" ] && [ -n "$d" ] || { echo "::error::no encrypted recording in the artifact"; exit 1; }
+          openssl pkeyutl -decrypt -inkey "$t/k.pem" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in "$k" -out "$t/key.bin"
+          openssl enc -d -aes-256-cbc -pbkdf2 -in "$d" -pass file:"$t/key.bin" -out "$t/p.tgz"
+          rm -f "$t/k.pem" "$t/key.bin"
+          tar tzf "$t/p.tgz" | grep -E '\.mp4$' > "$t/list" || { echo "::error::no mp4 in the recording"; exit 1; }
+          mkdir -p "$t/x" out
+          tar xzf "$t/p.tgz" -C "$t/x" -T "$t/list"
+          f=$(find "$t/x" -name '*.mp4' | head -1)
+          o="out/CU-actual-game-${ALGO}-run${RUN}.mp4"
+          cp "$f" "$o"
+          sudo apt-get install -y -q ffmpeg > /dev/null 2>&1 || true
+          ls -la "$o"
+          ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height,nb_frames,avg_frame_rate \
+            -show_entries format=duration,size -of default=nw=1 "$o"
+          frames=$(ffmpeg -v error -i "$o" -map 0:v:0 -f null - -progress - 2>&1 | grep -oE 'frame=[0-9]+' | tail -1 | cut -d= -f2)
+          echo "decoded frames: $frames"
+          [ "${frames:-0}" -gt 0 ] || { echo "::error::mp4 does not decode"; exit 1; }
+          sha256sum "$o"
+      - name: Upload the MP4 (standalone artifact)
+        if: steps.r.outputs.run != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: CU-actual-game-${{ matrix.algo }}-run${{ steps.r.outputs.run }}-mp4
+          path: out/*.mp4
+          retention-days: 30
+          if-no-files-found: error
