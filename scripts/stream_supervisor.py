@@ -76,6 +76,7 @@ class Supervisor:
         self.cap = None              # split mode: the screen-capture process (video -> local UDP)
         self.cap_progress = self.status_path.with_name("capture.progress")
         self.split_active = False
+        self.update_requested = False
         self.prog = {}
         self.prog_t = 0.0
         self.stderr = deque(maxlen=40)
@@ -162,7 +163,10 @@ class Supervisor:
             return False
         first = self.control_raw is None
         changed = (c.get("reconnect") != self.control.get("reconnect")) or new.__dict__ != self.settings.__dict__ \
-            or c.get("enabled", True) != self.control.get("enabled", True)
+            or c.get("enabled", True) != self.control.get("enabled", True) \
+            or c.get("supervisor_rev") != self.control.get("supervisor_rev")
+        if not first and c.get("supervisor_rev") != self.control.get("supervisor_rev"):
+            self.update_requested = True
         if self.forced_silent and c.get("audio") == self.control.get("audio"):
             new.audio = "silent"
         self.control, self.control_raw, self.settings = c, raw, new
@@ -171,6 +175,38 @@ class Supervisor:
                        settings=new.__dict__)
             return True
         return False
+
+    # ---- self update: new stream code without touching the game or training ------------------
+    UPDATE_FILES = ("scripts/stream_supervisor.py", "cuneural/stream.py")
+
+    def self_update(self) -> bool:
+        """Fetch only the stream files from the control's branch, check they compile, restart this
+        process with them (same arguments). Anything fails -> keep running the current code."""
+        if not self.a.control_gh:
+            return False
+        repo_path, ref = self.a.control_gh.split("@") if "@" in self.a.control_gh else (self.a.control_gh, "")
+        repo = repo_path.split(":", 1)[0]
+        root = Path(__file__).resolve().parents[1]
+        new = {}
+        try:
+            for f in self.UPDATE_FILES:
+                url = f"repos/{repo}/contents/{f}" + (f"?ref={ref}" if ref else "")
+                out = subprocess.run(["gh", "api", url, "--jq", ".content"], capture_output=True, text=True, timeout=60)
+                if out.returncode != 0 or not out.stdout.strip():
+                    raise RuntimeError(f"fetch failed for {f}")
+                txt = base64.b64decode(out.stdout.strip()).decode()
+                compile(txt, f, "exec")
+                new[f] = txt
+        except Exception as e:  # noqa: BLE001
+            self.event("self_update_failed", error=self.redact(str(e))[:200])
+            return False
+        for f, txt in new.items():
+            (root / f).write_text(txt, encoding="utf-8", newline="\n")
+        self.event("self_update", files=list(new), launches=self.launches, faults=self.faults)
+        self.write_status("updating")
+        sys.stdout.flush()
+        os.execv(sys.executable, [sys.executable] + sys.argv)
+        return True  # not reached
 
     # ---- ffmpeg -----------------------------------------------------------------------------
     def use_split(self) -> bool:
@@ -354,6 +390,9 @@ class Supervisor:
             if self.read_control():
                 self.stop_ffmpeg()
                 self.fail_n = 0
+                if self.update_requested:
+                    self.update_requested = False
+                    self.self_update()
                 continue
             if self.forced_silent and time.time() > self.silent_until and self.connected_at \
                     and self.control.get("audio", "game") != "silent":

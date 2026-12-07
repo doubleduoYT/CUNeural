@@ -1,1 +1,1 @@
-{"reconnect": 1, "enabled": true, "audio": "game", "width": 1280, "height": 720, "fps": 30, "video_kbps": 2500, "note": "game sound on; the supervisor falls back to silent for 10 min (doubling) if the screen capture starves"}
+{"reconnect": 1, "enabled": true, "audio": "game", "width": 1280, "height": 720, "fps": 30, "video_kbps": 2500, "note": "raise supervisor_rev to load new stream code without restarting play; reconnect to force a fresh connection", "supervisor_rev": 0}

@@ -8,9 +8,18 @@
 | training (PPO updates during play, checkpoints every 5 min) | the same `run_survival.py` process | nothing in the stream |
 | **stream supervisor** | the play job, in the background (`scripts/stream_supervisor.py`) | only its own ffmpeg |
 | ffmpeg (one connection) | the supervisor, stopped by PID with its children | the screen and the virtual audio device |
+| with game sound (split mode): capture ffmpeg + mux ffmpeg | the supervisor, started and stopped as one unit | capture: the screen only, encoded H.264 to local UDP; mux: copies that video, adds the sound, pushes RTMPS |
 
 The supervisor never stops the game or training, and they never wait for it. A stream fault restarts
 only ffmpeg.
+
+## Why split mode
+
+With a live sound input in the same ffmpeg as the screen grab, 52–78 % of video frames were duplicates (attempt 5 preflight; stream-test 47877106133). Neither wallclock timestamps (57 %), a smaller buffer (41 %), nor reading the sound in another process (43 %) fixed it. Capturing and encoding the screen in its own process did: 0 % (47878094297). The supervisor with split mode and the real virtual cable ran 52 s at 0.3 % duplicates, and its output passed all 9 ingest checks (47879783463, local RTMP sink).
+
+## Updating the stream code without restarting play
+
+Raise `supervisor_rev` in `train-requests/stream-control.json`. The supervisor stops its ffmpeg, fetches only `scripts/stream_supervisor.py` and `cuneural/stream.py` from the branch, checks that they compile, and restarts itself with the same arguments. If anything fails it keeps the current code. The game and training are not touched. Mock-tested with a fake `gh`. This needs a play job started after it was added (attempt 8 onwards).
 
 ## Watchdog and reconnection
 
@@ -81,3 +90,5 @@ Without those secrets it prints "not configured". This part is **not verified**,
 | Live push to YouTube via RTMPS with the supervisor | actual (play 47835037575) | running; result per the owner's Studio view and the `live-stream` status |
 | Game sound + screen capture together over hours | actual (attempt 4 log) | **problem found**: 78 % duplicated frames with the old setup. Fixed with a smaller dshow buffer, the `dup_flood` watchdog and the silent fallback; the long-run share after the fix is still to be measured |
 | YouTube API status | — | not verified (needs OAuth secrets) |
+| Attempt 6 outage (owner report "live not on") | actual | ffmpeg 9.1 on the runner refuses `-thread_queue_size` as an input option, so every launch exited (reproduced in stream-test 47872770445 with the play job's exact arguments). Fixed; the same supervisor then connected to YouTube RTMPS for 88 s without faults (47873805176). The local ffmpeg 6.1 accepted the option, so mock tests could not catch it; the preflight now raises an error annotation when it fails |
+| Death relaunch | actual (play attempt 6) | 1 life ended with reason `dead` from the new bridge field and the game was relaunched |
