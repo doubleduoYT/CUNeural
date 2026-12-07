@@ -13,6 +13,13 @@ from .exploration import ScreenExploration, red_overlay
 from .vision_signatures import matches
 
 
+RESET_TIMEOUT_EXIT = 3
+
+
+class ResetTimeout(RuntimeError):
+    """Gameplay could not be recognized within the calibrated startup window."""
+
+
 class Mock:
     """Synthetic seeded platform course for testing the RL pipeline."""
 
@@ -180,6 +187,7 @@ class Vision:
         retry_after = {}
         seen = set()
         routes = self.settings["reset_routes"]
+        frame = None
         while time.monotonic() < deadline:
             frame = self.frame()
             state = self.detect(frame)
@@ -207,7 +215,13 @@ class Vision:
                     retry_after[trigger] = time.monotonic() + 5
                     break
             time.sleep(0.2)
-        raise RuntimeError(f"Gameplay template never matched. Detected states: {sorted(seen)}, reset attempts: {dict(attempts)}.")
+        stats = "no frame captured"
+        if frame is not None:
+            stats = f"frame {frame.shape[1]}x{frame.shape[0]}, pixel mean {frame.mean():.1f}, max {frame.max()}"
+        raise ResetTimeout(
+            f"Gameplay template never matched. Detected states: {sorted(seen)}, "
+            f"reset attempts: {dict(attempts)}, {stats}."
+        )
 
     def step(self, action):
         self.input(action)

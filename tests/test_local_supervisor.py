@@ -6,6 +6,7 @@ from zipfile import ZipFile
 
 import pytest
 
+from cuneural.backends import ResetTimeout
 from scripts import train_local
 
 
@@ -53,3 +54,24 @@ def test_user_closing_game_does_not_count_as_a_crash():
     with pytest.raises(RuntimeError, match="was closed") as error:
         train_local.check_game_exit(SimpleNamespace(poll=lambda: 0))
     assert not isinstance(error.value, train_local.GameCrash)
+
+
+def test_unrecognized_startup_retries_from_last_saved_step(tmp_path, monkeypatch):
+    checkpoint = tmp_path / "latest.zip"
+    write_checkpoint(checkpoint, 896)
+    attempts = []
+
+    def train(exe, out, model, *options):
+        attempts.append(train_local.checkpoint_steps(model))
+        if len(attempts) == 1:
+            raise ResetTimeout("unrecognized startup")
+        write_checkpoint(model, 960)
+        (out / "training_summary.json").write_text('{"capture_lost": false, "completed_optimizer_epochs": 150}')
+
+    monkeypatch.setattr(train_local, "train_chunk", train)
+    args = SimpleNamespace(chunk_steps=64, max_steps=64, save_every=64, device="cpu",
+                           ppo_overrides=None, guard_red_progress=True)
+    train_local.train_sessions("game.exe", tmp_path, checkpoint, time.monotonic() + 90, args, 64)
+    rows = [json.loads(line) for line in (tmp_path / "sessions.jsonl").read_text().splitlines()]
+    assert attempts == [896, 896]
+    assert [(row["reason"], row["saved_step"]) for row in rows] == [("reset_timeout", 896), ("chunk_complete", 960)]

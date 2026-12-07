@@ -76,6 +76,7 @@ def check_game_exit(game):
 
 
 def train_chunk(exe, out, checkpoint, steps, deadline, save_every, device, ppo_overrides, guard_red_progress):
+    from cuneural.backends import RESET_TIMEOUT_EXIT, ResetTimeout
     from cuneural.windows_display import require_foreground
 
     game = subprocess.Popen(
@@ -108,8 +109,10 @@ def train_chunk(exe, out, checkpoint, steps, deadline, save_every, device, ppo_o
         try:
             subprocess.run(command, cwd=ROOT, env={**os.environ, "CUNEURAL_GAME_PID": str(game.pid)},
                            timeout=remaining, check=True)
-        except subprocess.CalledProcessError:
+        except subprocess.CalledProcessError as error:
             check_game_exit(game)
+            if error.returncode == RESET_TIMEOUT_EXIT:
+                raise ResetTimeout("Gameplay could not be recognized after startup.") from error
             raise
         except (KeyboardInterrupt, subprocess.TimeoutExpired):
             # A forcibly stopped worker cannot finish its own input cleanup.
@@ -193,6 +196,8 @@ def main():
 
 
 def train_sessions(exe, out, checkpoint, deadline, args, rollout):
+    from cuneural.backends import ResetTimeout
+
     start = current = checkpoint_steps(checkpoint)
     empty_chunks = 0
     while deadline - time.monotonic() >= 30:
@@ -216,8 +221,8 @@ def train_sessions(exe, out, checkpoint, deadline, args, rollout):
                 reason = "capture_lost"
         except subprocess.TimeoutExpired:
             reason = "deadline"
-        except GameCrash as error:
-            reason = "game_crash"
+        except (GameCrash, ResetTimeout) as error:
+            reason = "reset_timeout" if isinstance(error, ResetTimeout) else "game_crash"
             print(error, flush=True)
         saved = checkpoint_steps(checkpoint)
         entry = {

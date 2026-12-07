@@ -19,6 +19,7 @@ from stable_baselines3.common.callbacks import BaseCallback, CheckpointCallback,
 from stable_baselines3.common.monitor import Monitor
 from stable_baselines3.common.vec_env import DummyVecEnv
 
+from .backends import RESET_TIMEOUT_EXIT, ResetTimeout
 from .env import Survivor
 from .exploration import with_red_progress_guard
 
@@ -465,7 +466,13 @@ def main():
         finally:
             env.close()
     elif args.command == "train":
-        train(args, config, base, metadata)
+        try:
+            train(args, config, base, metadata)
+        except ResetTimeout as error:
+            if not args.rolling:
+                raise
+            print(str(error), flush=True)
+            raise SystemExit(RESET_TIMEOUT_EXIT) from error
     else:
         evaluate(args, config, base, metadata)
 
