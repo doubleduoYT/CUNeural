@@ -16,7 +16,7 @@ permissions:
 jobs:
   test:
     runs-on: windows-2025
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: ffmpeg present?
@@ -179,3 +179,33 @@ jobs:
             ffprobe -v error -show_entries stream=codec_name,profile,level,pix_fmt,color_range,color_space,sample_aspect_ratio,display_aspect_ratio,width,height,r_frame_rate,avg_frame_rate,has_b_frames,sample_rate,channels,bit_rate:format=format_name,start_time,duration -of compact "ingest_$mode.flv"
             ffprobe -v error -show_entries format_tags -of compact "ingest_$mode.flv" | head -3
           done
+      - name: Keeper loop + self-update on Windows (local sink; device name with spaces, as in the play job)
+        if: always() && steps.audio.outputs.device != 'none' && steps.audio.outputs.device != ''
+        shell: bash
+        env:
+          AUDIO_DEV: ${{ steps.audio.outputs.device }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          grep -q '"self_update_test": *true' train-requests/stream-test.json || { echo "skipped"; exit 0; }
+          export PATH="$PATH:/c/ProgramData/chocolatey/bin"
+          real=$(ls /c/ProgramData/chocolatey/lib/ffmpeg*/tools/*/bin/ffmpeg.exe 2>/dev/null | head -1)
+          [ -n "$real" ] && export FFMPEG_BIN="$(cygpath -w "$real")"
+          pip install -q psutil > /dev/null 2>&1 || true
+          ( while [ ! -f su.stop ]; do "$FFMPEG_BIN" -hide_banner -loglevel quiet -listen 1 -i rtmp://127.0.0.1:19390/live/u -f null - ; done ) &
+          rm -f su.stop su_events.jsonl
+          ( while [ ! -f su.stop ]; do
+              PYTHONPATH=. python scripts/stream_supervisor.py --video desktop --audio-device "$AUDIO_DEV" \
+                --url rtmp://127.0.0.1:19390/live/u --control su_control.json \
+                --control-gh "$GITHUB_REPOSITORY:train-requests/stream-control.json@$GITHUB_REF_NAME" \
+                --status su_status.json --events su_events.jsonl --stop-file su.stop < /dev/null > /dev/null 2>> su.err
+              rc=$?; echo "keeper: supervisor exit $rc"; [ "$rc" = 75 ] || sleep 10
+            done ) &
+          sleep 30
+          python - <<'PY'
+          import json; c = json.load(open("su_control.json")); c["supervisor_rev"] = 999; open("su_control.json", "w").write(json.dumps(c))
+          PY
+          sleep 45
+          python -c "import json; s=json.load(open('su_status.json')); print('after update:', json.dumps({k: s.get(k) for k in ('state','split','frame','dup_frames','faults','audio','settings')}))"
+          touch su.stop; sleep 8
+          echo "events:"; python -c "import json; [print(json.dumps({k: e.get(k) for k in ('event','n','split','fault','files')})) for e in map(json.loads, open('su_events.jsonl'))]"
+          tail -5 su.err || true

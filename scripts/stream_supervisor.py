@@ -60,6 +60,9 @@ def classify(stderr_tail: str) -> str | None:
     return None
 
 
+EXIT_UPDATED = 75  # the keeper loop restarts the supervisor at once with the new code
+
+
 class Supervisor:
     def __init__(self, args):
         self.a = args
@@ -205,8 +208,10 @@ class Supervisor:
         self.event("self_update", files=list(new), launches=self.launches, faults=self.faults)
         self.write_status("updating")
         sys.stdout.flush()
-        os.execv(sys.executable, [sys.executable] + sys.argv)
-        return True  # not reached
+        # exit and let the keeper loop (play workflow) start the new code. Not os.execv: on Windows it
+        # does not quote arguments with spaces (the audio device name), and the restarted supervisor
+        # never came back (play 47881117216, status stuck at "updating").
+        raise SystemExit(EXIT_UPDATED)
 
     # ---- ffmpeg -----------------------------------------------------------------------------
     def use_split(self) -> bool:

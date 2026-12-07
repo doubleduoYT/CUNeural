@@ -190,11 +190,17 @@ jobs:
             real=$(ls /c/ProgramData/chocolatey/lib/ffmpeg*/tools/*/bin/ffmpeg.exe 2>/dev/null | head -1)
             [ -n "$real" ] && export FFMPEG_BIN="$(cygpath -w "$real")" && echo "ffmpeg binary: real (not the shim)"
             dev=""; [ -n "${STREAM_AUDIO:-}" ] && [ "$STREAM_AUDIO" != none ] && dev="$STREAM_AUDIO"
-            python scripts/stream_supervisor.py --video desktop --audio-device "$dev" \
-              --control runs/play/stream/control.json \
-              --control-gh "$GITHUB_REPOSITORY:train-requests/stream-control.json@$GITHUB_REF_NAME" \
-              --status runs/play/stream/status.json --events runs/play/stream/events.jsonl --stop-file stream.stop \
-              < /dev/null 2>> runs/play/stream/supervisor.err | sed -u 's/^/stream: /' &
+            # keeper loop: restarts the supervisor whenever it exits (self-update via supervisor_rev exits
+            # with 75 after fetching new stream code; a crash is restarted after 10 s) until stream.stop
+            ( while [ ! -f stream.stop ]; do
+                python scripts/stream_supervisor.py --video desktop --audio-device "$dev" \
+                  --control runs/play/stream/control.json \
+                  --control-gh "$GITHUB_REPOSITORY:train-requests/stream-control.json@$GITHUB_REF_NAME" \
+                  --status runs/play/stream/status.json --events runs/play/stream/events.jsonl --stop-file stream.stop \
+                  < /dev/null 2>> runs/play/stream/supervisor.err
+                rc=$?; echo "{\"event\": \"supervisor_exit\", \"code\": $rc}"
+                [ "$rc" = 75 ] || sleep 10
+              done ) | sed -u 's/^/stream: /' &
             # public log every 5 minutes: supervisor status (no key) and, if OAuth secrets exist, YouTube's
             # own broadcast / stream status
             ( while [ ! -f stream.stop ]; do sleep 300
