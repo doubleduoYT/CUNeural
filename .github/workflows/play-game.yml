@@ -167,13 +167,14 @@ jobs:
                   -c:v libx264 -preset ultrafast -tune zerolatency -b:v 2500k -maxrate 2500k -bufsize 5000k \
                   -r 30 -fps_mode cfr -pix_fmt yuv420p -g 60 -c:a aac -b:a 128k -ar 44100 \
                   -f flv "rtmp://a.rtmp.youtube.com/live2/${YT_STREAM_KEY}" >> "$RUNNER_TEMP/stream.log" 2>&1
-                echo "stream ffmpeg exited ($?) at $(date -u +%T); reconnecting"
+                echo "stream ffmpeg exited ($?) at $(date -u +%T); reconnecting; last ffmpeg lines (key removed):"
+                tail -3 "$RUNNER_TEMP/stream.log" | sed "s#${YT_STREAM_KEY}#<key>#g" | cut -c1-200
                 sleep 5
               done
             ) &
             # public log: encoder fps / speed every 5 minutes (no key in the progress file)
             ( while [ ! -f stream.stop ]; do sleep 300
-                [ -f "$RUNNER_TEMP/stream.progress" ] && echo "stream $(date -u +%T): $(grep -E '^(frame|fps|speed|drop_frames|dup_frames)=' "$RUNNER_TEMP/stream.progress" | tail -5 | tr '\n' ' ')"
+                [ -f "$RUNNER_TEMP/stream.progress" ] && echo "stream $(date -u +%T): $(grep -E '^(frame|fps|speed|drop_frames|dup_frames|progress)=' "$RUNNER_TEMP/stream.progress" | tail -6 | tr '\n' ' ')"
               done ) &
             echo "live stream started"
           fi

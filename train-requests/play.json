@@ -6,17 +6,17 @@
  "policies": [
   {
    "algo": "maskable",
-   "run_id": "47720961321"
+   "run_id": "47783555520"
   },
   {
    "algo": "recurrent_masked",
-   "run_id": "47720961321"
+   "run_id": "47783555520"
   },
   {
    "algo": "recurrent_dynmask",
-   "run_id": "47720961321"
+   "run_id": "47783555520"
   }
  ],
- "note": "Owner request: long real-game play that keeps learning (PPO updates during play), automatic relaunch after game exit / bridge-reported death (liveness only, not reward) / lost player / trapped expedition, and a 30 fps YouTube live stream of the recurrent_masked job (key only in the YT_STREAM_KEY secret). Attempt 3: attempt 2 (47776745226) was stopped on schedule for the interaction update and its in-play learning was lost (no checkpoint survived the cancel); this attempt checkpoints every 5 minutes and collects the newest checkpoint even when cancelled. Resumes from run 47720961321. Item pickup / eating are not enabled yet (their inputs are still being verified by the interaction probe).",
- "attempt": 3
+ "note": "Owner request: long real-game play that keeps learning, automatic relaunch, and a 30 fps YouTube live stream of the recurrent_masked job (key only in the YT_STREAM_KEY secret), now with game sound through a virtual audio device (capture verified by stream-test 47790298187). Attempt 4 resumes from the models trained during attempt 3 (47783555520; recurrent_masked at 35,328 real-game steps). Attempt 3's ffmpeg pushed 30 fps without a single disconnect, but the owner saw no live: the YouTube broadcast probably needs to be started (auto-start) on the YouTube side. ffmpeg errors are now printed with the key removed.",
+ "attempt": 4
 }
