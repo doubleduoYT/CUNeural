@@ -27,7 +27,7 @@ concurrency:
 jobs:
   probe:
     runs-on: windows-2025
-    timeout-minutes: 75
+    timeout-minutes: 100
     env:
       BEPINEX_URL: https://github.com/BepInEx/BepInEx/releases/download/v5.4.23.2/BepInEx_win_x64_5.4.23.2.zip
       BEPINEX_SHA256: f752ce4e838f4c305b9da1404b6745f2cff23b8bfd494f79f0c84d0a01f59b46
@@ -109,13 +109,13 @@ jobs:
         run: python scripts/windows_mobility_probe.py --game "$env:CU_GAME_DIR\CasualtiesUnknown.exe" --out runs/winbridge/mobility
       - name: Interaction probe (items, usables, containers, eating; scripted inputs; redacted)
         if: (success() || failure()) && (github.event_name != 'workflow_dispatch' || contains(fromJSON('["interaction","both"]'), inputs.probe))
-        timeout-minutes: 40
+        timeout-minutes: 55
         env:
           CUNEURAL_WATCH: Body,Limb,PlayerCamera,PreRunScript,TutorialHandler
         run: |
           # eating replication: items spawn at random distances, so retry on fresh expeditions
-          # (up to 4 launches) until one run reached an item and measured item trials
-          foreach ($i in 1..4) {
+          # (up to 6 launches) until one run reached an item and measured item trials
+          foreach ($i in 1..6) {
             python scripts/windows_interaction_probe.py --game "$env:CU_GAME_DIR\CasualtiesUnknown.exe" --out "runs/winbridge/eat$i" --focus eat
             Stop-Process -Name CasualtiesUnknown -Force -ErrorAction SilentlyContinue; Start-Sleep 5
             $r = Get-Content "runs/winbridge/eat$i/report.json" -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json

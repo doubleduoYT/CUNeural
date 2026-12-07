@@ -140,6 +140,20 @@ def main():
                     break
                 px, py = s.get("pos_x") or 0.0, s.get("pos_y") or 0.0
                 dx, dy = pos[0] - px, pos[1] - py
+                if d < 5.0:
+                    # close: dig straight toward the target (1 block along the line), then step / jump
+                    n = max(d, 1e-6)
+                    aim_world((px + dx / n * 1.2, py + dy / n * 1.2), tries=4, tol=0.4)
+                    pyautogui.mouseDown(button="left"); time.sleep(2.0); pyautogui.mouseUp(button="left")
+                    if abs(dx) > 0.3:
+                        key = "d" if dx > 0 else "a"
+                        pyautogui.keyDown(key)
+                        if dy > 0.5:
+                            pyautogui.keyDown("space"); time.sleep(0.45); pyautogui.keyUp("space")
+                        time.sleep(0.35); pyautogui.keyUp(key)
+                    elif dy > 0.5:
+                        pyautogui.keyDown("space"); time.sleep(0.45); pyautogui.keyUp("space")
+                    continue
                 if dy < -1.0 and abs(dx) < max(1.5, abs(dy)):
                     dig = (px + (0.6 if dx > 0 else -0.6 if dx < 0 else 0.0), py - 1.2)   # dig down
                 else:
