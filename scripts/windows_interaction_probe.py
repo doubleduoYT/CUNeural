@@ -203,10 +203,10 @@ def main():
               WC wheel open, right-click empty space (control)
             Public: vitals deltas per trial and jump counts per arm."""
             d0 = items(gs()).get("nearest_item")
-            if d0 is None or d0 > 35:
+            if d0 is None or d0 > 60:
                 mark("eat_approach", distance=d0, in_range=False, skipped="nearest item too far for a scripted approach")
                 return
-            d = walk_towards("item")
+            d = walk_towards("item", budget=240.0)
             rng = items(gs()).get("range") or 2.0
             mark("eat_approach", distance=d, in_range=d is not None and d <= rng)
             if d is None or d > rng:
