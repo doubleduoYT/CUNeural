@@ -176,9 +176,23 @@ def main():
         if args.mode == "train":
             from stable_baselines3.common.callbacks import BaseCallback
 
+            # Soft resets keep the same expedition, so a policy that digs itself into a pit starts
+            # every later episode trapped there (run 47691657074: one 56-unit dig, then 13 episodes
+            # of 1 cell). After N trapped episodes in a row, checkpoint and exit with "restart";
+            # the caller relaunches the game, which starts a fresh expedition. Bridge data only
+            # decides when; nothing moves the player.
+            trap_n = int(cfg.get("trapped_restart_episodes", 0))
+            trapped = {"n": 0, "restart": False}
+
             class Cb(BaseCallback):
                 def _on_step(self):
                     info = self.locals["infos"][0]
+                    ep = info.get("episode_stats")
+                    if trap_n and ep is not None:
+                        stuck = (ep.get("cells") or 0) <= 1 and (ep.get("max_dist") or 0) < 1.0
+                        trapped["n"] = trapped["n"] + 1 if stuck else 0
+                        if trapped["n"] >= trap_n:
+                            trapped["restart"] = True
                     if self.num_timesteps % 20 == 0 or "episode_stats" in info:
                         emit(event="step", steps=self.num_timesteps, action=info.get("action"),
                              reward=float(self.locals["rewards"][0]), components=info.get("reward_components"),
@@ -190,9 +204,17 @@ def main():
                         emit(event="checkpoint", path=str(p))
                     if args.seconds and time.monotonic() - t0 > args.seconds:
                         return False
+                    if trapped["restart"]:
+                        return False
                     return ctl.check()
 
             model.learn(total_timesteps=args.steps, callback=Cb(), reset_num_timesteps=not args.model)
+            if trapped["restart"]:
+                p = run_dir / "checkpoints" / f"{args.algo}_{model.num_timesteps}.zip"
+                model.save(p)
+                emit(event="checkpoint", path=str(p))
+                emit(event="restart", reason="trapped", episodes=trapped["n"], steps=model.num_timesteps)
+                return 3
             final = run_dir / "checkpoints" / f"{args.algo}_final.zip"
             model.save(final)
             emit(event="checkpoint", path=str(final))

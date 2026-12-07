@@ -63,5 +63,6 @@
     "fall_drop": 8.0,
     "vitals_step_cap": 2.0,
     "teleport": "reanchor"
-  }
+  },
+  "trapped_restart_episodes": 2
 }

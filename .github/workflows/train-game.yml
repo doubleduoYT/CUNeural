@@ -126,7 +126,7 @@ jobs:
             echo "$f"; }
           while :; do
             left=$(( TRAIN_SECONDS - ($(date +%s) - start) ))
-            [ "$left" -gt 120 ] && [ "$attempt" -lt 6 ] || break
+            [ "$left" -gt 120 ] && [ "$attempt" -lt 40 ] || break   # crashes and trapped-expedition restarts; time-bounded too
             attempt=$((attempt + 1)); m=$(latest); resume=""; [ -n "$m" ] && resume="--model $m"
             echo "attempt $attempt, ${left}s left, resume: ${m:-none}"
             python scripts/run_survival.py --config configs/cu-1.0.1-windows-survival.json --mode train \

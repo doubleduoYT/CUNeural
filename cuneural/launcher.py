@@ -183,6 +183,11 @@ class Launcher(tk.Tk):
                 pass
         self.status.set("EMERGENCY STOP: process killed, inputs released")
 
+    def _auto_restart(self):
+        # an emergency stop during the delay writes STOP: never restart over it
+        if not (Path(self.v["run_dir"].get()) / "STOP").exists():
+            self.start()
+
     def _poll(self):
         while not self.lines.empty():
             line = self.lines.get()
@@ -211,6 +216,22 @@ class Launcher(tk.Tk):
                 self._plot()
         elif kind == "checkpoint":
             self.ckpts.insert("end", ev["path"])
+            self.last_ckpt = ev["path"]
+        elif kind == "restart":
+            # the expedition got trapped: run_survival saved a checkpoint and exits; relaunch the
+            # game (fresh expedition) and resume from that checkpoint unless the user stopped
+            self.log.insert("end", json.dumps(ev) + "\n")
+            self.pending_restart = True
+        elif kind == "exit" and getattr(self, "pending_restart", False):
+            self.pending_restart = False
+            stopped = (Path(self.v["run_dir"].get()) / "STOP").exists()
+            if ev.get("code") == 3 and not stopped and getattr(self, "last_ckpt", None):
+                self.v["model"].set(self.last_ckpt)
+                self.resume.set(True)
+                self.status.set("trapped: restarting the game and resuming")
+                self.after(3000, self._auto_restart)
+            else:
+                self.status.set(f"exit: {ev.get('code')}")
         elif kind in ("error", "warning", "emergency_stop", "start", "done", "exit"):
             self.log.insert("end", json.dumps(ev) + "\n")
             self.log.see("end")
