@@ -128,6 +128,17 @@ def main():
             if exploration:
                 profile = Path("configs/cu-1.0.1-windows-exploration.json")
 
+        if evaluation_only and not guarded:
+            from cuneural.cli import fingerprint
+            from cuneural.exploration import with_red_progress_guard
+
+            config = json.loads(profile.read_text(encoding="utf-8"))
+            checkpoint_manifest = Path(os.environ["CUNEURAL_CHECKPOINT"]).with_suffix(".json")
+            checkpoint_metadata = json.loads(checkpoint_manifest.read_text(encoding="utf-8"))
+            guarded = checkpoint_metadata["profile_sha256"] == fingerprint(
+                with_red_progress_guard(config), profile.parent,
+            )
+
         base = (
             sys.executable, "-m", "cuneural.cli", "{command}", "--config", str(profile),
             "--out", str(out), "--model", model,
