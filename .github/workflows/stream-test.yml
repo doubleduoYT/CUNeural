@@ -86,3 +86,23 @@ jobs:
           python scripts/audio_loopback_check.py --seconds 6
           Wait-Job $play -Timeout 20 | Out-Null
           python scripts/audio_loopback_check.py --seconds 3 --label silence
+      - name: A/V timestamp check (screen + game-audio inputs as in the live stream; file only)
+        if: always() && steps.audio.outputs.device != 'none' && steps.audio.outputs.device != ''
+        shell: bash
+        env:
+          AUDIO_DEV: ${{ steps.audio.outputs.device }}
+        run: |
+          export PATH="$PATH:/c/ProgramData/chocolatey/bin"
+          enc="-c:v libx264 -preset ultrafast -r 30 -fps_mode cfr -pix_fmt yuv420p -g 60 -c:a aac -b:a 128k -ar 44100 -t 15"
+          # as in attempt 4 (no wallclock timestamps)
+          ffmpeg -hide_banner -loglevel error -f gdigrab -framerate 30 -draw_mouse 0 -i desktop -f dshow -i "audio=$AUDIO_DEV" \
+            -af aresample=async=1 $enc -y a.flv
+          # fix: wallclock timestamps on both inputs
+          ffmpeg -hide_banner -loglevel error -use_wallclock_as_timestamps 1 -f gdigrab -framerate 30 -draw_mouse 0 -i desktop \
+            -use_wallclock_as_timestamps 1 -f dshow -i "audio=$AUDIO_DEV" -af aresample=async=1:first_pts=0 $enc -y b.flv
+          for f in a.flv b.flv; do
+            echo "== $f"
+            ffprobe -v error -show_entries stream=codec_type,start_time,duration -of compact "$f"
+            ffprobe -v error -select_streams v -show_entries packet=pts_time -read_intervals "%+#3" -of csv=p=0 "$f" | tr '\n' ' '; echo
+            ffprobe -v error -select_streams a -show_entries packet=pts_time -read_intervals "%+#3" -of csv=p=0 "$f" | tr '\n' ' '; echo
+          done
