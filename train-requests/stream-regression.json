@@ -1,1 +1,1 @@
-{"note": "stream-fault regression on the real game (local RTMP sink, not YouTube)", "attempt": 3}
+{"note": "stream-fault regression on the real game (local RTMP sink, not YouTube); attempt 4: split mode with game sound, Windows file-lock fixes", "attempt": 4}
