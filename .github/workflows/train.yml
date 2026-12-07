@@ -8,7 +8,7 @@ on:
         default: mock
       scenario:
         type: choice
-        options: [training, expedition, exploration, exploration-guarded, exploration-eval, local-smoke, local-soak]
+        options: [training, expedition, exploration, exploration-guarded, exploration-eval, exploration-guarded-eval, local-smoke, local-soak]
         default: training
       model:
         type: choice
@@ -264,7 +264,7 @@ jobs:
             throw 'Checkpoint did not advance after restarting the launcher.'
           }
       - name: Record two fresh expeditions
-        if: inputs.mode == 'vision-windows' && (inputs.scenario == 'local-soak' || inputs.scenario == 'exploration-eval')
+        if: inputs.mode == 'vision-windows' && (inputs.scenario == 'local-soak' || inputs.scenario == 'exploration-eval' || inputs.scenario == 'exploration-guarded-eval')
         env:
           GAME_EXE: ${{ secrets.GAME_EXE }}
         run: |
@@ -273,18 +273,18 @@ jobs:
           if ($env:SCENARIO -eq 'local-soak') {
             $recordPython = '.\.venv\Scripts\python.exe'
             $env:CUNEURAL_CHECKPOINT = 'runs/vision/latest.zip'
+            $env:SCENARIO = 'exploration-eval'
           }
           if (!(Test-Path -LiteralPath $env:CUNEURAL_CHECKPOINT -PathType Leaf)) {
             throw 'A compatible exploration checkpoint is required. Supply its run ID in resume_run.'
           }
-          $env:SCENARIO = 'exploration-eval'
           foreach ($record in @('eval-1', 'eval-2')) {
             $env:CUNEURAL_RECORD_OUT = Join-Path runs/vision $record
             & $recordPython -m scripts.run_windows
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
       - name: Start game on Windows
-        if: inputs.scenario != 'local-smoke' && inputs.scenario != 'local-soak' && inputs.scenario != 'exploration-eval'
+        if: inputs.scenario != 'local-smoke' && inputs.scenario != 'local-soak' && inputs.scenario != 'exploration-eval' && inputs.scenario != 'exploration-guarded-eval'
         env:
           GAME_EXE: ${{ secrets.GAME_EXE }}
         run: python -m scripts.run_windows

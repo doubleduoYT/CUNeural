@@ -116,8 +116,9 @@ def main():
             return
         tutorial = Path("configs/cu-1.0.1-windows-training.json")
         scenario = os.environ.get("SCENARIO")
-        guarded = scenario == "exploration-guarded"
-        exploration = guarded or scenario in {"exploration", "exploration-eval"}
+        guarded = scenario in {"exploration-guarded", "exploration-guarded-eval"}
+        evaluation_only = scenario in {"exploration-eval", "exploration-guarded-eval"}
+        exploration = guarded or evaluation_only or scenario == "exploration"
         expedition = exploration or scenario == "expedition"
         profile = Path("private/profile/vision.json")
         if not profile.is_file():
@@ -155,7 +156,7 @@ def main():
         resume = ()
         if os.environ.get("RESUME_RUN"):
             resume = ("--checkpoint", "runs/resume/latest.zip")
-        if scenario == "exploration-eval":
+        if evaluation_only:
             checkpoint = os.environ["CUNEURAL_CHECKPOINT"]
             cli("record", "--checkpoint", checkpoint, "--single-episode", "--seconds", str(duration))
         elif exploration:
