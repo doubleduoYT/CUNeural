@@ -1,11 +1,12 @@
 {
- "start_at": "2026-12-07T07:20:00Z",
- "minutes": 300,
- "record_steps": 300,
+ "minutes": 330,
+ "learn": true,
+ "stream_algo": "recurrent_masked",
+ "record_steps": 0,
  "policies": [
   {"algo": "maskable", "run_id": "47720961321"},
   {"algo": "recurrent_masked", "run_id": "47720961321"},
   {"algo": "recurrent_dynmask", "run_id": "47720961321"}
  ],
- "note": "Owner asked for long real-game play with automatic restart after death. 5 hours per policy (latest checkpoints, run 47720961321). A life ends on game exit, a bridge-reported death (liveness only; death is not a verified reward signal), the player lost for 15 steps, or a trapped expedition; the game is relaunched each time. First 300 steps of each life recorded, encrypted."
+ "note": "Owner request: long real-game play that keeps learning (PPO updates continue during play, resumed from run 47720961321's checkpoints), automatic game relaunch after a game exit, bridge-reported death (liveness only, not reward), lost player or trapped expedition, and a YouTube live stream (30 fps constant output) of the recurrent_masked job for the whole run. The stream key is only in the YT_STREAM_KEY secret."
 }

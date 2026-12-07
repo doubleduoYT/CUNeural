@@ -185,17 +185,35 @@ def main():
             # the caller relaunches the game, which starts a fresh expedition. Bridge data only
             # decides when; nothing moves the player.
             trap_n = int(cfg.get("trapped_restart_episodes", 0))
-            trapped = {"n": 0, "restart": False}
+            trapped = {"n": 0, "restart": False, "reason": None, "lost": 0, "life_steps": 0, "episodes": 0,
+                       "cells": 0, "mined": 0, "max_dist": 0.0, "max_down": 0.0}
+            lost_steps_t = int(cfg.get("lost_restart_steps", 15))
 
             class Cb(BaseCallback):
                 def _on_step(self):
                     info = self.locals["infos"][0]
                     ep = info.get("episode_stats")
+                    trapped["life_steps"] += 1
                     if trap_n and ep is not None:
                         stuck = (ep.get("cells") or 0) <= 1 and (ep.get("max_dist") or 0) < 1.0
                         trapped["n"] = trapped["n"] + 1 if stuck else 0
                         if trapped["n"] >= trap_n:
-                            trapped["restart"] = True
+                            trapped["restart"], trapped["reason"] = True, trapped["reason"] or "trapped"
+                    if ep is not None:
+                        trapped["episodes"] += 1
+                        trapped["cells"] += int(ep.get("cells") or 0)
+                        trapped["mined"] += int(ep.get("mined") or 0)
+                        trapped["max_dist"] = max(trapped["max_dist"], float(ep.get("max_dist") or 0))
+                        trapped["max_down"] = max(trapped["max_down"], float(ep.get("max_down") or 0))
+                    if args.long_play:
+                        # learn while playing: the same liveness restarts as --long-play in play mode
+                        sig = info.get("alive_signals") or {}
+                        trapped["lost"] = trapped["lost"] + 1 if sig.get("player_found") is False else 0
+                        why = ("game_exited" if proc is not None and proc.poll() is not None else
+                               "dead" if sig.get("dead") is True else
+                               "player_lost" if trapped["lost"] >= lost_steps_t else None)
+                        if why:
+                            trapped["restart"], trapped["reason"] = True, trapped["reason"] or why
                     if self.num_timesteps % 20 == 0 or "episode_stats" in info:
                         emit(event="step", steps=self.num_timesteps, action=info.get("action"),
                              reward=float(self.locals["rewards"][0]), components=info.get("reward_components"),
@@ -212,11 +230,15 @@ def main():
                     return ctl.check()
 
             model.learn(total_timesteps=args.steps, callback=Cb(), reset_num_timesteps=not args.model)
+            if args.long_play:
+                emit(event="life_end", reason=trapped["reason"] or ("stopped" if ctl.stopped.is_set() else "limit"),
+                     steps=trapped["life_steps"], episodes=trapped["episodes"], cells=trapped["cells"],
+                     mined=trapped["mined"], max_dist=trapped["max_dist"], max_down=trapped["max_down"])
             if trapped["restart"]:
                 p = run_dir / "checkpoints" / f"{args.algo}_{model.num_timesteps}.zip"
                 model.save(p)
                 emit(event="checkpoint", path=str(p))
-                emit(event="restart", reason="trapped", episodes=trapped["n"], steps=model.num_timesteps)
+                emit(event="restart", reason=trapped["reason"], episodes=trapped["n"], steps=model.num_timesteps)
                 return 3
             final = run_dir / "checkpoints" / f"{args.algo}_final.zip"
             model.save(final)
