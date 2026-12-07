@@ -130,6 +130,14 @@ jobs:
         run: |
           command -v ffmpeg || choco install ffmpeg -y --no-progress > /dev/null
           ffmpeg -hide_banner -version | head -1
+      - name: Game audio for the stream (virtual audio device; verified by stream-test 47790298187)
+        if: needs.plan.outputs.stream == matrix.algo
+        shell: pwsh
+        run: |
+          $env:PATH += ';C:\ProgramData\chocolatey\bin'
+          $dev = & windows\setup_virtual_audio.ps1 | Select-Object -Last 1
+          "stream audio device: $dev"
+          "STREAM_AUDIO=$dev" | Out-File -Append $env:GITHUB_ENV
       - name: Long play (relaunch after every death / lost player / trapped expedition / crash)
         shell: bash
         env:
@@ -144,11 +152,17 @@ jobs:
             # Live stream of the whole play (owner request): the runner desktop, which shows only the
             # game window. The key comes from the secret (masked in logs); ffmpeg output stays in a
             # local file that is never uploaded. Restarted if it drops; stopped when the play ends.
+            # game sound through the virtual cable when it was set up, else a silent track
+            if [ -n "${STREAM_AUDIO:-}" ] && [ "$STREAM_AUDIO" != none ]; then
+              AIN=(-f dshow -i "audio=$STREAM_AUDIO"); echo "stream audio: game sound"
+            else
+              AIN=(-f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100); echo "stream audio: silent (no device)"
+            fi
             (
               while [ ! -f stream.stop ]; do
                 ffmpeg -hide_banner -loglevel error -progress "$RUNNER_TEMP/stream.progress" -stats_period 30 \
                   -f gdigrab -framerate 30 -draw_mouse 0 -i desktop \
-                  -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 \
+                  "${AIN[@]}" -af aresample=async=1 \
                   -vf "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2" \
                   -c:v libx264 -preset ultrafast -tune zerolatency -b:v 2500k -maxrate 2500k -bufsize 5000k \
                   -r 30 -fps_mode cfr -pix_fmt yuv420p -g 60 -c:a aac -b:a 128k -ar 44100 \
