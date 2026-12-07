@@ -184,13 +184,21 @@ def main():
             else:
                 pyautogui.keyDown(what); time.sleep(secs); pyautogui.keyUp(what)
 
+        def held(it):
+            return sum(1 for sl in (it.get("slots") or []) if sl.get("item"))
+
         def diff(s0, s1):
             i0, i1 = items(s0), items(s1)
             return {"inv": (i1.get("inv_count") or 0) - (i0.get("inv_count") or 0),
                     "near_item": (i1.get("near_item") or 0) - (i0.get("near_item") or 0),
                     "container_items": (i1.get("near_container_items") or 0) - (i0.get("near_container_items") or 0),
                     "near_usable": (i1.get("near_usable") or 0) - (i0.get("near_usable") or 0),
-                    **{k: round((s1.get(k) or 0) - (s0.get(k) or 0), 3) for k in VITALS}}
+                    **{k: round((s1.get(k) or 0) - (s0.get(k) or 0), 3) for k in VITALS},
+                    "calories": round(((i1.get("ui") or {}).get("calories_consumed") or 0)
+                                      - ((i0.get("ui") or {}).get("calories_consumed") or 0), 3),
+                    "held": held(i1) - held(i0),
+                    "radial_open": (i1.get("ui") or {}).get("radial_open"),
+                    "eat_time": i1.get("eat_time")}
 
         def eat_replication():
             """Controlled eating test on the nearest in-range loose item (verification, not learned).
@@ -226,6 +234,11 @@ def main():
                 on_space(); drag_to_player(0.6); time.sleep(0.8)
 
             res = {}
+            it0 = items(gs())
+            raw["eat_target_stats"] = {k: it0.get(k) for k in it0 if k.startswith("nearest_item")}
+            mark("eat_target", usable=it0.get("nearest_item_usable"), lmb=it0.get("nearest_item_lmb"),
+                 hands_only=it0.get("nearest_item_hands_only"), held_before=held(it0),
+                 ui_found=(it0.get("ui") or {}).get("found"), radial_open=(it0.get("ui") or {}).get("radial_open"))
 
             def trial(arm, aim, spec, i):
                 if not aim():
@@ -238,19 +251,30 @@ def main():
                 res.setdefault(arm, []).append(dd)
                 mark(name, **dd)
 
-            for i in range(3):
+            def on_player():
+                s = gs()
+                return aim_world(((s.get("pos_x") or 0.0), (s.get("pos_y") or 0.0) + 0.5), tol=0.4)
+
+            for i in range(2):
                 trial("A_right_click", on_item, ("mouse", "right", 0.15), i)
                 trial("A_control", on_space, ("mouse", "right", 0.15), i)
-            for i in range(2):
-                trial("B_right_hold", on_item, ("mouse", "right", 1.5), i)
-                trial("B_control", on_space, ("mouse", "right", 1.5), i)
+            # pick up: left hold on the item; then "use" what is held
+            trial("L_left_hold_item", on_item, ("mouse", "left", 1.0), 0)
+            if held(items(gs())) > held(it0):
+                for i in range(2):
+                    trial("U_right_click_held", on_player, ("mouse", "right", 0.15), i)
+                trial("U_right_hold_held", on_player, ("mouse", "right", 2.0), 0)
+                trial("U_left_click_held", on_space, ("mouse", "left", 0.15), 0)
+            else:
+                trial("D_drag_item_to_player", on_item, ("drag", "player", 0.6), 0)
             open_wheel(); shot("wheel_opened")
-            for i in range(3):
+            for i in range(2):
                 trial("W_right_click", on_item, ("mouse", "right", 0.15), i)
                 trial("WC_control", on_space, ("mouse", "right", 0.15), i)
             for arm, rows in res.items():
                 mark(f"eat_summary_{arm}", n=len(rows),
                      hunger_jumps=sum(r["hunger"] >= 1.0 for r in rows),
+                     calorie_jumps=sum(r["calories"] > 0 for r in rows),
                      thirst_jumps=sum(r["thirst"] >= 1.0 for r in rows),
                      hunger_mean=round(sum(r["hunger"] for r in rows) / len(rows), 3),
                      thirst_mean=round(sum(r["thirst"] for r in rows) / len(rows), 3))

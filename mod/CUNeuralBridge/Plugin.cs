@@ -52,7 +52,7 @@ namespace CUNeural.Bridge
             new[] { "dismembered", "dismembered" },
         };
 
-        static readonly string[] ItemTypes = { "Item", "Container", "InventorySlot", "UsableObject" };
+        static readonly string[] ItemTypes = { "Item", "Container", "InventorySlot", "UsableObject", "PlayerCamera", "ItemInfo" };
 
         readonly Queue<Request> _queue = new Queue<Request>();
         readonly object _lock = new object();
@@ -661,9 +661,9 @@ namespace CUNeural.Bridge
             foreach (var x in e) if (x != null) yield return x;
         }
 
-        void Nearest(StringBuilder sb, string key, Type t, Vector3 pos, float range, HashSet<object> skip, string countProp)
+        object Nearest(StringBuilder sb, string key, Type t, Vector3 pos, float range, HashSet<object> skip, string countProp)
         {
-            int n = 0, inside = 0; float best = float.MaxValue; Vector3 bp = new Vector3(); string bname = null;
+            int n = 0, inside = 0; float best = float.MaxValue; Vector3 bp = new Vector3(); string bname = null; object bobj = null;
             if (t != null)
                 foreach (var o in UnityEngine.Object.FindObjectsOfType(t))
                 {
@@ -672,7 +672,7 @@ namespace CUNeural.Bridge
                     var cp = c.transform.position;
                     float d = (float)Math.Sqrt((cp.x - pos.x) * (cp.x - pos.x) + (cp.y - pos.y) * (cp.y - pos.y));
                     if (d <= range) n++;
-                    if (d < best) { best = d; bp = cp; bname = c.gameObject.name; }
+                    if (d < best) { best = d; bp = cp; bname = c.gameObject.name; bobj = o; }
                     if (countProp != null && d <= range)
                     {
                         var pr = t.GetProperty(countProp, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
@@ -685,6 +685,41 @@ namespace CUNeural.Bridge
               .Append(best < float.MaxValue ? "[" + Json.Num(bp.x) + "," + Json.Num(bp.y) + "]" : "null")
               .Append(",").Append(Json.Str("nearest_" + key + "_name")).Append(":").Append(Json.Str(bname));
             if (countProp != null) sb.Append(",").Append(Json.Str("near_" + key + "_items")).Append(":").Append(inside);
+            return bobj;
+        }
+
+        static object Member(object o, string name)
+        {
+            if (o == null) return null;
+            const BindingFlags F = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            var t = o.GetType();
+            try
+            {
+                var f = t.GetField(name, F);
+                if (f != null) return f.GetValue(o);
+                var p = t.GetProperty(name, F);
+                if (p != null && p.GetIndexParameters().Length == 0) return p.GetValue(o, null);
+            }
+            catch { }
+            return null;
+        }
+
+        string ItemId(object it)
+        {
+            var itemT = T("Item");
+            return it == null || itemT == null || !itemT.IsInstanceOfType(it) ? null : Convert.ToString(Read(it, itemT, "id"));
+        }
+
+        // what the game says about an item: edibility / use (ItemInfo via Item.Stats) and condition
+        void ItemStats(StringBuilder sb, string prefix, object it)
+        {
+            object st = Member(it, "Stats");
+            sb.Append(",").Append(Json.Str(prefix + "_category")).Append(":").Append(Json.Val(Member(st, "category")))
+              .Append(",").Append(Json.Str(prefix + "_usable")).Append(":").Append(Json.Val(Member(st, "usable")))
+              .Append(",").Append(Json.Str(prefix + "_use_action")).Append(":").Append(Json.Val(Member(st, "useAction")))
+              .Append(",").Append(Json.Str(prefix + "_lmb")).Append(":").Append(Json.Val(Member(st, "usableWithLMB")))
+              .Append(",").Append(Json.Str(prefix + "_hands_only")).Append(":").Append(Json.Val(Member(st, "onlyHoldInHands")))
+              .Append(",").Append(Json.Str(prefix + "_condition")).Append(":").Append(Json.Val(Member(it, "condition")));
         }
 
         void Items(StringBuilder sb, object body, Type bodyT, Vector3 pos)
@@ -707,9 +742,45 @@ namespace CUNeural.Bridge
             float range = 2f;
             try { if (r != null) range = Convert.ToSingle(r, CultureInfo.InvariantCulture); } catch { }
             sb.Append(",\"range\":").Append(Json.Num(range));
-            Nearest(sb, "item", itemT, pos, range, carried, null);
+            var nearestItem = Nearest(sb, "item", itemT, pos, range, carried, null);
+            ItemStats(sb, "nearest_item", nearestItem);
             Nearest(sb, "container", T("Container"), pos, range, null, "itemCount");
             Nearest(sb, "usable", T("UsableObject"), pos, range, null, null);
+            // body slots (hands, back, mouth...): which item each holds, as far as the slot object shows it
+            sb.Append(",\"slots\":[");
+            int ns = 0;
+            foreach (var sl in AsSeq(Member(body, "slots")))
+            {
+                if (ns >= 16) break;
+                object held = null;
+                foreach (var f in sl.GetType().GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
+                {
+                    if (itemT == null || !itemT.IsAssignableFrom(f.FieldType)) continue;
+                    try { held = f.GetValue(sl); } catch { }
+                    if (held != null) break;
+                }
+                sb.Append(ns > 0 ? "," : "").Append("{\"hand\":").Append(Json.Val(Member(sl, "isHand")))
+                  .Append(",\"main\":").Append(Json.Val(Member(sl, "isMainHand")))
+                  .Append(",\"item\":").Append(Json.Str(ItemId(held))).Append("}");
+                ns++;
+            }
+            sb.Append("],\"hand_slot\":").Append(Json.Val(Member(body, "handSlot")))
+              .Append(",\"eat_time\":").Append(Json.Val(Member(body, "eatTime")));
+            // inventory UI and eating counters, from the game's camera/UI object
+            var camT = T("PlayerCamera");
+            object cam = null;
+            if (camT != null) { var cams = UnityEngine.Object.FindObjectsOfType(camT); if (cams.Length > 0) cam = cams[0]; }
+            sb.Append(",\"ui\":{\"found\":").Append(cam != null ? "true" : "false");
+            if (cam != null)
+            {
+                object drag = Member(cam, "dragItem"), focus = Member(cam, "focusedItem");
+                sb.Append(",\"radial_open\":").Append(Json.Val(Member(cam, "radialOpen")))
+                  .Append(",\"drag_item\":").Append(Json.Str(ItemId(drag)))
+                  .Append(",\"focused_item\":").Append(Json.Str(ItemId(focus)))
+                  .Append(",\"calories_consumed\":").Append(Json.Val(Member(cam, "caloriesConsumed")));
+                if (focus != null) ItemStats(sb, "focused", focus);
+            }
+            sb.Append("}");
             sb.Append("}");
         }
 
