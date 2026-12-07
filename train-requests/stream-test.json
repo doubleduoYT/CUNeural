@@ -1,1 +1,1 @@
-{"note": "attempt 5: A/V timestamp check of the live inputs (screen + virtual-cable audio), written to files only; the live play stream is using the key, so no RTMP push.", "rtmp": false, "attempt": 5}
+{"note": "attempt 6: play stream fails to connect (10 launches, frame 0); 60 s RTMP push to read YouTube's error. Play stream is failing anyway, so no live connection is displaced.", "rtmp": true, "attempt": 6}
