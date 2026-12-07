@@ -1,1 +1,1 @@
-{"reconnect": 1, "enabled": true, "audio": "game", "width": 1280, "height": 720, "fps": 30, "video_kbps": 2500, "note": "raise supervisor_rev to load new stream code without restarting play; reconnect to force a fresh connection", "supervisor_rev": 0}
+{"reconnect": 1, "enabled": true, "audio": "game", "width": 1280, "height": 720, "fps": 30, "video_kbps": 2500, "note": "supervisor_rev 1: load High-profile encoding (veryfast) into the running stream; preset can go to superfast/ultrafast if the watchdog reports slow", "supervisor_rev": 1, "preset": "veryfast"}

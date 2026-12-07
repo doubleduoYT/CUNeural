@@ -43,11 +43,12 @@ environment, and every line the supervisor prints or writes has it replaced by `
 
 One builder, `cuneural/stream.py: ffmpeg_args`, serves both the live push and the validation files:
 
-- Video: H.264 High, yuv420p, 1280×720, 30 fps CFR, 2500 kbps CBR-like (maxrate = bitrate, buffer 2×).
+- Video: H.264 **High** (x264 preset `veryfast`, as OBS uses for YouTube), yuv420p, 1280×720, 30 fps CFR, 2500 kbps CBR (`nal-hrd=cbr`, maxrate = bitrate, buffer 2×).
+  - Correction: until this change the docs said High, but the stream was **Constrained Baseline**. `-preset ultrafast` turns off CABAC and the 8×8 transform, and `-profile:v high` does not change that. validate_file only checked "H.264", so it missed it. Found by an ingest analysis of the received FLV (stream-test 47885037502) while YouTube showed a good connection but no picture. `validate_file` now also checks the profile.
 - Key frames: GOP 60 = 2 s (`keyint_min 60`, `sc_threshold 0`, forced key frames every 2 s).
 - Audio: AAC-LC, 48 kHz, stereo, 128 kbps.
 
-`validate_file` checks all of these with ffprobe plus a full decode.
+`validate_file` checks all of these with ffprobe plus a full decode. `scripts/flv_ingest_check.py` checks what a strict ingest sees at the start of a received stream: a key frame first, the A/V start gap, interleaving, and timestamp gaps. Both modes pass (split: audio leads video by 0.6 s, interleave gap 0.03 s).
 
 ## Owner control without restarting anything: `train-requests/stream-control.json`
 
@@ -63,6 +64,8 @@ The running job reads this file from the branch every 60 s:
 - **width/height**: 1280×720, 854×480, 1920×1080 or 640×360.
 - **fps**: 24, 25, 30 or 60.
 - **video_kbps**: 500–9000.
+- **preset**: veryfast (default), superfast or ultrafast. Lower it if the watchdog reports `slow`. ultrafast gives Constrained Baseline.
+- **supervisor_rev**: raise it to load new stream code (see above).
 
 Invalid values are rejected and the stream keeps its current settings.
 
@@ -91,4 +94,6 @@ Without those secrets it prints "not configured". This part is **not verified**,
 | Game sound + screen capture together over hours | actual (attempt 4 log) | **problem found**: 78 % duplicated frames with the old setup. Fixed with a smaller dshow buffer, the `dup_flood` watchdog and the silent fallback; the long-run share after the fix is still to be measured |
 | YouTube API status | — | not verified (needs OAuth secrets) |
 | Attempt 6 outage (owner report "live not on") | actual | ffmpeg 9.1 on the runner refuses `-thread_queue_size` as an input option, so every launch exited (reproduced in stream-test 47872770445 with the play job's exact arguments). Fixed; the same supervisor then connected to YouTube RTMPS for 88 s without faults (47873805176). The local ffmpeg 6.1 accepted the option, so mock tests could not catch it; the preflight now raises an error annotation when it fails |
+| Real-game fault regression with split mode and game sound | actual (47882955755) | 4/4 cases recover; the game and training processes are unchanged; real-game training gained 36–60 steps in each 90 s window; the newest checkpoint was rewritten in every window |
+| YouTube "good connection, no picture" (attempts 3–8) | actual analysis, cause **not confirmed** | Our side streams without faults. The only deviation found from YouTube's recommended settings was the Constrained Baseline profile, now High via `veryfast` (loaded into the running play by `supervisor_rev`, without restarting it). Whether YouTube then shows the picture is for the owner to see |
 | Death relaunch | actual (play attempt 6) | 1 life ended with reason `dead` from the new bridge field and the game was relaunched |

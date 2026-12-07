@@ -31,7 +31,10 @@ class StreamSettings:
     audio: str = "game"          # game | silent
     audio_kbps: int = 128
     audio_rate: int = 48000
-    preset: str = "ultrafast"   # the runner also runs the game and training; ultrafast held 1x speed live
+    # veryfast, as OBS uses for YouTube. ultrafast silently produced Constrained Baseline despite
+    # -profile:v high (no CABAC / 8x8 transform), found by an ingest analysis (stream-test 47885037502)
+    # while YouTube showed a good connection but no picture. veryfast costs about 2.3x ultrafast's CPU.
+    preset: str = "veryfast"
 
     @classmethod
     def from_control(cls, control: dict, base: "StreamSettings | None" = None) -> "StreamSettings":
@@ -40,6 +43,8 @@ class StreamSettings:
         for k in ("width", "height", "fps", "video_kbps", "audio_kbps"):
             if k in control:
                 s[k] = int(control[k])
+        if "preset" in control:
+            s["preset"] = str(control["preset"])
         if "audio" in control:
             s["audio"] = "silent" if str(control["audio"]).lower() in ("silent", "off", "false", "0") else "game"
         out = cls(**{f.name: s[f.name] for f in fields(cls)})
@@ -55,6 +60,8 @@ class StreamSettings:
             raise ValueError("video_kbps must be 500..9000")
         if not 64 <= self.audio_kbps <= 320:
             raise ValueError("audio_kbps must be 64..320")
+        if self.preset not in ("ultrafast", "superfast", "veryfast"):
+            raise ValueError("preset must be ultrafast, superfast or veryfast")
         if self.audio not in ("game", "silent"):
             raise ValueError("audio must be game or silent")
 
@@ -94,6 +101,7 @@ def video_out_args(settings: StreamSettings) -> list[str]:
     return [
         "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,format=yuv420p",
         "-c:v", "libx264", "-preset", settings.preset, "-tune", "zerolatency", "-profile:v", "high",
+        "-x264-params", "nal-hrd=cbr",
         "-b:v", f"{settings.video_kbps}k", "-maxrate", f"{settings.video_kbps}k",
         "-bufsize", f"{2 * settings.video_kbps}k",
         "-r", str(settings.fps), "-fps_mode", "cfr", "-pix_fmt", "yuv420p",
@@ -201,6 +209,7 @@ def validate_file(path: str, settings: StreamSettings) -> dict:
     ok_decode, err = full_decode(path)
     checks = {
         "video_h264": v.get("codec_name") == "h264",
+        "video_high_profile": v.get("profile") == "High",
         "yuv420p": v.get("pix_fmt") == "yuv420p",
         "resolution": (v.get("width"), v.get("height")) == (settings.width, settings.height),
         "fps": abs(fps - settings.fps) < 0.05,

@@ -58,3 +58,12 @@ def test_split_args_capture_and_mux():
     assert "gdigrab" not in mux and "dshow" in mux and mux[mux.index("-c:v") + 1] == "copy"
     assert mux[mux.index("-c:a") + 1] == "aac" and mux[mux.index("-ar") + 1] == "48000"
     assert mux[-1] == "rtmps://h/live2/KEY" and mux[mux.index("-f", mux.index("-ac")) + 1] == "flv"
+
+
+def test_preset_control():
+    import pytest
+    from cuneural.stream import StreamSettings
+    assert StreamSettings().preset == "veryfast"
+    assert StreamSettings.from_control({"preset": "superfast"}).preset == "superfast"
+    with pytest.raises(ValueError):
+        StreamSettings.from_control({"preset": "placebo"})
