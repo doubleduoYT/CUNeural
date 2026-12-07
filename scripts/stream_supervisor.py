@@ -92,8 +92,11 @@ class Supervisor:
         rec = {"t": round(time.time(), 1), "event": kind, **kw}
         line = self.redact(json.dumps(rec))
         print(line, flush=True)
-        with self.events_path.open("a") as f:
-            f.write(line + "\n")
+        try:
+            with self.events_path.open("a") as f:
+                f.write(line + "\n")
+        except OSError:
+            pass  # the event is already on stdout; never let a file lock stop the stream
 
     def write_status(self, state):
         p = self.prog
@@ -106,8 +109,14 @@ class Supervisor:
               "bitrate": p.get("bitrate"), "total_size": int(p.get("total_size", 0) or 0),
               "settings": self.settings.__dict__, "control_reconnect": self.control.get("reconnect")}
         tmp = self.status_path.with_suffix(".tmp")
-        tmp.write_text(self.redact(json.dumps(st)))
-        tmp.replace(self.status_path)
+        # on Windows the replace fails while a reader has the file open: retry, never crash the stream
+        for _ in range(5):
+            try:
+                tmp.write_text(self.redact(json.dumps(st)))
+                tmp.replace(self.status_path)
+                return
+            except OSError:
+                time.sleep(0.05)
 
     # ---- control ----------------------------------------------------------------------------
     def refresh_control_from_repo(self):

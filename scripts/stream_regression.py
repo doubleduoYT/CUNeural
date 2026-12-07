@@ -44,19 +44,42 @@ def last_step(events: Path) -> int:
 
 
 def status(p: Path) -> dict:
-    try:
-        return json.loads(p.read_text())
-    except (FileNotFoundError, json.JSONDecodeError):
-        return {}
+    for _ in range(5):
+        try:
+            return json.loads(p.read_text())
+        except FileNotFoundError:
+            return {}
+        except (OSError, json.JSONDecodeError):
+            time.sleep(0.1)
+    return {}
+
+
+def lines(p: Path) -> list[str]:
+    """The supervisor appends to this file while we read it (Windows can refuse or show a torn line)."""
+    for _ in range(5):
+        try:
+            return p.read_text(errors="replace").splitlines()
+        except FileNotFoundError:
+            return []
+        except OSError:
+            time.sleep(0.2)
+    return []
+
+
+def records(p: Path, kind: str) -> list[dict]:
+    out = []
+    for line in lines(p):
+        if f'"{kind}"' in line:
+            try:
+                out.append(json.loads(line))
+            except json.JSONDecodeError:
+                pass
+    return out
 
 
 def ffmpeg_pid(events: Path) -> int | None:
-    pid = None
-    if events.exists():
-        for line in events.read_text().splitlines():
-            if '"launch"' in line:
-                pid = json.loads(line).get("pid")
-    return pid
+    rs = records(events, "launch")
+    return rs[-1].get("pid") if rs else None
 
 
 def kill_tree(pid):
@@ -200,9 +223,9 @@ def main():
             if sstate["p"]:
                 kill_tree(sstate["p"].pid)
             time.sleep(args.outage)
-            n = sum(1 for line in ev.read_text().splitlines() if '"fault"' in line)
+            n = len(records(ev, "fault"))
             sstate["down"] = False
-            backs = [json.loads(line)["backoff_s"] for line in ev.read_text().splitlines() if '"fault"' in line]
+            backs = [r.get("backoff_s") for r in records(ev, "fault")]
             return {"faults_during_outage": n, "backoff_s_seq": backs[-6:]}
 
         def freeze(pid):
