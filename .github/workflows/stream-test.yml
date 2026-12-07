@@ -1,0 +1,47 @@
+# Short diagnostic for the YouTube stream (owner request): on a Windows runner, check that
+# ffmpeg exists, that desktop capture (gdigrab) works, and that an RTMP push with the
+# YT_STREAM_KEY secret is accepted. ffmpeg errors are printed (GitHub masks the secret).
+# Bounded: one job, 15 minutes. Requested by committing train-requests/stream-test.json.
+name: stream-test
+
+on:
+  push:
+    branches: [claude/survival-upgrade]
+    paths: [train-requests/stream-test.json]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - name: ffmpeg present?
+        shell: bash
+        run: |
+          command -v ffmpeg && ffmpeg -hide_banner -version | head -1 || echo "ffmpeg not on PATH"
+          ls /c/ProgramData/chocolatey/bin/ffmpeg* 2>/dev/null || echo "no choco ffmpeg yet"
+          command -v ffmpeg || choco install ffmpeg -y --no-progress > /dev/null
+          export PATH="$PATH:/c/ProgramData/chocolatey/bin"; command -v ffmpeg; ffmpeg -hide_banner -version | head -1
+      - name: Desktop capture to a file (5 s)
+        shell: bash
+        run: |
+          export PATH="$PATH:/c/ProgramData/chocolatey/bin"
+          ffmpeg -hide_banner -loglevel warning -f gdigrab -framerate 30 -draw_mouse 0 -i desktop -t 5 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -y cap.mp4
+          echo "exit $?"; ls -la cap.mp4 || true
+          ffprobe -v error -show_entries stream=width,height,nb_frames -of default=nw=1 cap.mp4 || true
+      - name: RTMP push to YouTube (60 s, desktop)
+        shell: bash
+        env:
+          YT_STREAM_KEY: ${{ secrets.YT_STREAM_KEY }}
+        run: |
+          export PATH="$PATH:/c/ProgramData/chocolatey/bin"
+          [ -n "${YT_STREAM_KEY:-}" ] && echo "key length ${#YT_STREAM_KEY}" || { echo "::error::YT_STREAM_KEY empty"; exit 1; }
+          ffmpeg -hide_banner -loglevel warning -stats -thread_queue_size 1024 -f gdigrab -framerate 30 -draw_mouse 0 -i desktop \
+            -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 \
+            -vf "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2" \
+            -c:v libx264 -preset ultrafast -tune zerolatency -b:v 2500k -maxrate 2500k -bufsize 5000k \
+            -r 30 -fps_mode cfr -pix_fmt yuv420p -g 60 -c:a aac -b:a 128k -ar 44100 -t 60 \
+            -f flv "rtmp://a.rtmp.youtube.com/live2/${YT_STREAM_KEY}" 2>&1 | tr '\r' '\n' | grep -vE "^\s*$" | tail -25
+          echo "exit ${PIPESTATUS[0]}"
