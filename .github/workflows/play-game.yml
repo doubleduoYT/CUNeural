@@ -17,8 +17,9 @@ permissions:
   contents: read
   actions: read
 
+# own group: each job runs its own game on its own Windows VM, so it does not wait for training
 concurrency:
-  group: train-game
+  group: play-game
   cancel-in-progress: false
 
 jobs:
@@ -49,7 +50,17 @@ jobs:
           with open(os.environ["GITHUB_OUTPUT"], "a") as f:
               f.write(f"matrix={json.dumps({'include': inc})}\nseconds={minutes * 60}\nrecord={rec}\n")
           print(inc, minutes, "min, record", rec)
+          start = r.get("start_at", "")
+          if start and not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", start): sys.exit("start_at must be UTC ISO")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"start_at={start}\n")
           PY
+      - name: Wait for the requested start time (at most 6 hours ahead)
+        if: steps.p.outputs.start_at != ''
+        run: |
+          t=$(date -u -d "${{ steps.p.outputs.start_at }}" +%s); now=$(date -u +%s); d=$((t - now))
+          [ "$d" -le 21600 ] || { echo "::error::start_at more than 6 h ahead"; exit 1; }
+          if [ "$d" -gt 0 ]; then echo "waiting ${d}s until ${{ steps.p.outputs.start_at }}"; sleep "$d"; else echo "start time already reached"; fi
 
   play:
     needs: plan
