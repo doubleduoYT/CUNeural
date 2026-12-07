@@ -1,1 +1,1 @@
-{"note": "owner reports the live stream is not visible; diagnose ffmpeg, desktop capture and the RTMP push on a Windows runner"}
+{"note": "retry after removing -thread_queue_size (rejected by ffmpeg 9.1 on the runner)", "attempt": 2}

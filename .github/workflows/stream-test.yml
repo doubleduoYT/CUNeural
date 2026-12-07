@@ -38,7 +38,7 @@ jobs:
         run: |
           export PATH="$PATH:/c/ProgramData/chocolatey/bin"
           [ -n "${YT_STREAM_KEY:-}" ] && echo "key length ${#YT_STREAM_KEY}" || { echo "::error::YT_STREAM_KEY empty"; exit 1; }
-          ffmpeg -hide_banner -loglevel warning -stats -thread_queue_size 1024 -f gdigrab -framerate 30 -draw_mouse 0 -i desktop \
+          ffmpeg -hide_banner -loglevel warning -stats -f gdigrab -framerate 30 -draw_mouse 0 -i desktop \
             -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 \
             -vf "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2" \
             -c:v libx264 -preset ultrafast -tune zerolatency -b:v 2500k -maxrate 2500k -bufsize 5000k \
