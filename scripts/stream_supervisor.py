@@ -42,7 +42,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from cuneural.stream import YOUTUBE_RTMPS, Redactor, StreamSettings, ffmpeg_args  # noqa: E402
+from cuneural.stream import YOUTUBE_RTMPS, Redactor, StreamSettings, ffmpeg_args, split_args  # noqa: E402
 
 CONNECT_PATTERNS = [
     ("refused", r"Connection refused|actively refused"),
@@ -73,6 +73,9 @@ class Supervisor:
         self.control, self.control_raw = {}, None
         self.settings = StreamSettings(audio=args.audio)
         self.proc = None
+        self.cap = None              # split mode: the screen-capture process (video -> local UDP)
+        self.cap_progress = self.status_path.with_name("capture.progress")
+        self.split_active = False
         self.prog = {}
         self.prog_t = 0.0
         self.stderr = deque(maxlen=40)
@@ -100,11 +103,13 @@ class Supervisor:
 
     def write_status(self, state):
         p = self.prog
+        fr_dup = self._frames_for_status(p)
         st = {"t": round(time.time(), 1), "state": state, "pid": self.proc.pid if self.proc else None,
               "launches": self.launches, "faults": self.faults,
               "last_fault": self.last_fault, "backoff_n": self.fail_n,
               "connected_s": round(time.time() - self.connected_at, 1) if self.connected_at else None,
-              "frame": int(p.get("frame", 0) or 0), "dup_frames": int(p.get("dup_frames", 0) or 0),
+              "frame": fr_dup[0], "dup_frames": fr_dup[1],
+              "split": self.split_active,
               "drop_frames": int(p.get("drop_frames", 0) or 0), "audio": self.settings.audio, "fps": p.get("fps"), "speed": p.get("speed"),
               "bitrate": p.get("bitrate"), "total_size": int(p.get("total_size", 0) or 0),
               "settings": self.settings.__dict__, "control_reconnect": self.control.get("reconnect")}
@@ -117,6 +122,11 @@ class Supervisor:
                 return
             except OSError:
                 time.sleep(0.05)
+
+    def _frames_for_status(self, p) -> tuple[int, int]:
+        if self.split_active:
+            return self.capture_dup() or (0, 0)
+        return int(p.get("frame", 0) or 0), int(p.get("dup_frames", 0) or 0)
 
     # ---- control ----------------------------------------------------------------------------
     def refresh_control_from_repo(self):
@@ -163,16 +173,40 @@ class Supervisor:
         return False
 
     # ---- ffmpeg -----------------------------------------------------------------------------
+    def use_split(self) -> bool:
+        return self.a.split != "off" and self.settings.audio == "game" and bool(self.a.audio_device)
+
+    @staticmethod
+    def free_port() -> int:
+        import socket
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as so:
+            so.bind(("127.0.0.1", 0))
+            return so.getsockname()[1]
+
     def launch(self):
-        args = ffmpeg_args(self.a.video, self.a.audio_device or None, self.settings, self.dest)
         self.prog, self.prog_t = {}, time.time()
         self.stderr.clear()
+        self.split_active = self.use_split()
+        if self.split_active:
+            try:
+                self.cap_progress.unlink(missing_ok=True)
+            except OSError:
+                pass
+            cap, args = split_args(self.a.video, self.a.audio_device, self.settings, self.dest,
+                                   self.free_port(), str(self.cap_progress))
+            self.cap = subprocess.Popen(cap, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.PIPE, text=True, bufsize=1)
+            threading.Thread(target=self._read_stderr, args=(self.cap,), daemon=True).start()
+            time.sleep(1.5)
+        else:
+            args = ffmpeg_args(self.a.video, self.a.audio_device or None, self.settings, self.dest)
         self.proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE, text=True, bufsize=1)
         self.launches += 1
         self.connected_at = None
         self.event("launch", n=self.launches, pid=self.proc.pid, settings=self.settings.__dict__,
-                   dest=self.redact(self.dest))
+                   dest=self.redact(self.dest), split=self.split_active,
+                   capture_pid=self.cap.pid if self.cap else None)
         self.write_status("connecting")
         threading.Thread(target=self._read_progress, args=(self.proc,), daemon=True).start()
         threading.Thread(target=self._read_stderr, args=(self.proc,), daemon=True).start()
@@ -192,8 +226,29 @@ class Supervisor:
         for line in proc.stderr:
             self.stderr.append(self.redact(line.rstrip())[:300])
 
+    def capture_dup(self):
+        """Split mode: frames and duplicates of the capture process (the mux only copies video)."""
+        try:
+            txt = self.cap_progress.read_text(errors="replace")
+        except OSError:
+            return None
+        cur = {}
+        for line in txt.splitlines()[-40:]:
+            if "=" in line:
+                k, v = line.split("=", 1)
+                cur[k.strip()] = v.strip()
+        try:
+            return int(cur.get("frame", 0) or 0), int(cur.get("dup_frames", 0) or 0)
+        except ValueError:
+            return None
+
     def stop_ffmpeg(self):
-        p = self.proc
+        self._stop(self.proc)
+        self.proc = None
+        self._stop(self.cap)
+        self.cap = None
+
+    def _stop(self, p):
         # stop ffmpeg's children first (a Chocolatey shim runs the real ffmpeg as a child; an orphan
         # would keep pushing to the same key)
         if p:
@@ -218,7 +273,6 @@ class Supervisor:
             except subprocess.TimeoutExpired:
                 p.kill()
                 p.wait(5)
-        self.proc = None
 
     # ---- watchdog ---------------------------------------------------------------------------
     def check(self, hist) -> str | None:
@@ -226,6 +280,8 @@ class Supervisor:
         now = time.time()
         if p.poll() is not None:
             return "exit"
+        if self.cap is not None and self.cap.poll() is not None:
+            return "capture_exit"
         if not self.prog:
             return "startup" if now - self.prog_t > self.a.startup_timeout else None
         frame = int(self.prog.get("frame", 0) or 0)
@@ -236,6 +292,11 @@ class Supervisor:
         except ValueError:
             speed = None
         dup = int(self.prog.get("dup_frames", 0) or 0)
+        if self.split_active:
+            # the mux copies video and reports no frame count: frames and duplicates come from the
+            # capture process; the mux's total_size still shows data leaving (data_stall)
+            cd = self.capture_dup()
+            frame, dup = cd if cd else (0, 0)
         hist.append((now, frame, size, speed, dup))
         while hist and now - hist[0][0] > self.a.stall_seconds:
             hist.popleft()
@@ -355,6 +416,8 @@ def main():
     ap.add_argument("--stable-seconds", type=float, default=60)
     ap.add_argument("--backoff-base", type=float, default=2)
     ap.add_argument("--backoff-cap", type=float, default=120)
+    ap.add_argument("--split", default="auto", choices=["auto", "off"],
+                    help="auto: with game sound, capture the screen in its own ffmpeg and add sound in the mux")
     ap.add_argument("--audio-retry", type=float, default=600,
                     help="after a forced silent fallback, try game sound again after this many seconds (doubles)")
     ap.add_argument("--dup-ratio", type=float, default=0.5, help="dup_flood above this duplicated-frame share")

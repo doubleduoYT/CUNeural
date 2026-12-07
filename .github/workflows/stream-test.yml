@@ -133,3 +133,23 @@ jobs:
           real=$(ls /c/ProgramData/chocolatey/lib/ffmpeg*/tools/*/bin/ffmpeg.exe 2>/dev/null | head -1)
           [ -n "$real" ] && export FFMPEG_BIN="$(cygpath -w "$real")"
           python scripts/stream_dup_experiment.py --audio-device "$AUDIO_DEV" --seconds 15
+      - name: Split supervisor with game sound to a local RTMP sink (60 s; the live key is not used)
+        if: always() && steps.audio.outputs.device != 'none' && steps.audio.outputs.device != ''
+        shell: bash
+        env:
+          AUDIO_DEV: ${{ steps.audio.outputs.device }}
+        run: |
+          grep -q '"split_local": *true' train-requests/stream-test.json || { echo "skipped"; exit 0; }
+          export PATH="$PATH:/c/ProgramData/chocolatey/bin"
+          real=$(ls /c/ProgramData/chocolatey/lib/ffmpeg*/tools/*/bin/ffmpeg.exe 2>/dev/null | head -1)
+          [ -n "$real" ] && export FFMPEG_BIN="$(cygpath -w "$real")"
+          pip install -q psutil > /dev/null 2>&1 || true
+          "$FFMPEG_BIN" -hide_banner -loglevel error -listen 1 -i rtmp://127.0.0.1:19370/live/split -c copy -y split_sink.flv &
+          sleep 2
+          echo '{"reconnect":0,"audio":"game"}' > ctl2.json
+          ( sleep 60; touch split.stop ) &
+          PYTHONPATH=. python scripts/stream_supervisor.py --video desktop --audio-device "$AUDIO_DEV" --url rtmp://127.0.0.1:19370/live/split \
+            --control ctl2.json --status split_status.json --events split_events.jsonl --stop-file split.stop < /dev/null 2>&1 | grep -v "PPS\|no frame\|decode_slice\|repeated" | tail -20
+          sleep 3
+          python -c "import json; s=json.load(open('split_status.json')); print('split status:', json.dumps({k: s.get(k) for k in ('state','split','frame','dup_frames','faults','connected_s','speed','audio')}))"
+          PYTHONPATH=. python -c "from cuneural.stream import *; import json; r=validate_file('split_sink.flv', StreamSettings()); print('split sink:', json.dumps({k: r[k] for k in ('ok','checks','fps','duration')}))"

@@ -63,31 +63,35 @@ class StreamSettings:
         return int(round(self.fps * self.keyframe_s))
 
 
-def input_args(video: str, audio_device: str | None, settings: StreamSettings) -> list[str]:
+def video_input_args(video: str, settings: StreamSettings) -> list[str]:
     """video: 'desktop' (Windows screen, gdigrab) or 'test' (synthetic, for mock tests)."""
     if video == "desktop":
-        # no -thread_queue_size: ffmpeg 9.1 (runner) treats it as a muxer option and refuses to start
-        # (attempt 6, stream-test 47872770445)
-        v = ["-f", "gdigrab", "-framerate", str(settings.fps), "-draw_mouse", "0", "-i", "desktop"]
-    elif video == "test":
-        v = ["-re", "-f", "lavfi", "-i", f"testsrc2=size=1280x720:rate={settings.fps}"]
-    else:
-        raise ValueError(video)
+        return ["-f", "gdigrab", "-framerate", str(settings.fps), "-draw_mouse", "0", "-i", "desktop"]
+    if video == "test":
+        return ["-re", "-f", "lavfi", "-i", f"testsrc2=size=1280x720:rate={settings.fps}"]
+    raise ValueError(video)
+
+
+def audio_input_args(video: str, audio_device: str | None, settings: StreamSettings) -> list[str]:
+    if settings.audio == "game" and audio_device and audio_device.startswith("lavfi:"):
+        # synthetic sound device for mock tests (e.g. "lavfi:sine=frequency=440")
+        return ["-re", "-f", "lavfi", "-i", audio_device[len("lavfi:"):] + f":sample_rate={settings.audio_rate}"]
     if settings.audio == "game" and audio_device:
         # small capture buffer: with the default, dshow's blocking reads throttled the screen capture
         # to about 8 fps (attempt 4: 78 % duplicated frames)
-        a = ["-f", "dshow", "-audio_buffer_size", "50", "-rtbufsize", "64M", "-i", f"audio={audio_device}"]
-    elif settings.audio == "game" and video == "test":
-        a = ["-f", "lavfi", "-i", f"sine=frequency=440:sample_rate={settings.audio_rate}"]
-    else:
-        a = ["-f", "lavfi", "-i", f"anullsrc=channel_layout=stereo:sample_rate={settings.audio_rate}"]
-    return v + a
+        return ["-f", "dshow", "-audio_buffer_size", "50", "-rtbufsize", "64M", "-i", f"audio={audio_device}"]
+    if settings.audio == "game" and video == "test":
+        return ["-f", "lavfi", "-i", f"sine=frequency=440:sample_rate={settings.audio_rate}"]
+    return ["-f", "lavfi", "-i", f"anullsrc=channel_layout=stereo:sample_rate={settings.audio_rate}"]
 
 
-def output_args(settings: StreamSettings) -> list[str]:
+def input_args(video: str, audio_device: str | None, settings: StreamSettings) -> list[str]:
+    return video_input_args(video, settings) + audio_input_args(video, audio_device, settings)
+
+
+def video_out_args(settings: StreamSettings) -> list[str]:
     w, h, g = settings.width, settings.height, settings.gop
     return [
-        "-map", "0:v:0", "-map", "1:a:0",
         "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,format=yuv420p",
         "-c:v", "libx264", "-preset", settings.preset, "-tune", "zerolatency", "-profile:v", "high",
         "-b:v", f"{settings.video_kbps}k", "-maxrate", f"{settings.video_kbps}k",
@@ -95,10 +99,50 @@ def output_args(settings: StreamSettings) -> list[str]:
         "-r", str(settings.fps), "-fps_mode", "cfr", "-pix_fmt", "yuv420p",
         "-g", str(g), "-keyint_min", str(g), "-sc_threshold", "0",
         "-force_key_frames", f"expr:gte(t,n_forced*{settings.keyframe_s})",
-        "-af", f"aresample={settings.audio_rate}:async=1",
-        "-c:a", "aac", "-profile:a", "aac_low", "-b:a", f"{settings.audio_kbps}k",
-        "-ar", str(settings.audio_rate), "-ac", "2",
     ]
+
+
+def audio_out_args(settings: StreamSettings) -> list[str]:
+    return ["-af", f"aresample={settings.audio_rate}:async=1",
+            "-c:a", "aac", "-profile:a", "aac_low", "-b:a", f"{settings.audio_kbps}k",
+            "-ar", str(settings.audio_rate), "-ac", "2"]
+
+
+def output_args(settings: StreamSettings) -> list[str]:
+    return ["-map", "0:v:0", "-map", "1:a:0"] + video_out_args(settings) + audio_out_args(settings)
+
+
+def _dest_args(dest: str) -> list[str]:
+    if dest.startswith(("rtmp://", "rtmps://")):
+        return ["-f", "flv", "-flvflags", "no_duration_filesize", dest]
+    if dest.endswith(".flv"):
+        return ["-f", "flv", "-y", dest]
+    return ["-y", dest]
+
+
+def split_args(video: str, audio_device: str, settings: StreamSettings, dest: str, port: int,
+               capture_progress: str, progress: str = "pipe:1", seconds: float | None = None):
+    """Game sound without starving the screen grab: two processes.
+
+    With a live sound input in the same ffmpeg as gdigrab, 52-78 % of video frames were duplicates
+    (attempt 5 preflight; stream-test 47877106133, also with the sound read in another process).
+    Here the capture process only grabs and encodes the screen (live video settings) to local UDP,
+    and the mux process copies that video and adds the encoded sound (stream-test 47878094297:
+    0 % duplicates, all 9 ingest checks pass).
+    """
+    import os
+    ff = os.environ.get("FFMPEG_BIN", "ffmpeg")
+    udp = f"udp://127.0.0.1:{port}"
+    cap = [ff, "-hide_banner", "-nostats", "-loglevel", "error", "-progress", capture_progress, "-stats_period", "1"]
+    cap += video_input_args(video, settings)
+    cap += ["-map", "0:v:0"] + video_out_args(settings) + ["-f", "mpegts", f"{udp}?pkt_size=1316"]
+    mux = [ff, "-hide_banner", "-nostats", "-loglevel", "warning", "-progress", progress, "-stats_period", "1",
+           "-i", f"{udp}?fifo_size=1000000&overrun_nonfatal=1"]
+    mux += audio_input_args(video, audio_device, settings)
+    mux += ["-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy"] + audio_out_args(settings)
+    if seconds:
+        mux += ["-t", str(seconds)]
+    return cap, mux + _dest_args(dest)
 
 
 def ffmpeg_args(video: str, audio_device: str | None, settings: StreamSettings, dest: str,
@@ -108,11 +152,7 @@ def ffmpeg_args(video: str, audio_device: str | None, settings: StreamSettings, 
     args += input_args(video, audio_device, settings) + output_args(settings)
     if seconds:
         args += ["-t", str(seconds)]
-    if dest.startswith(("rtmp://", "rtmps://")):
-        return args + ["-f", "flv", "-flvflags", "no_duration_filesize", dest]
-    if dest.endswith(".flv"):
-        return args + ["-f", "flv", "-y", dest]
-    return args + ["-y", dest]
+    return args + _dest_args(dest)
 
 
 class Redactor:

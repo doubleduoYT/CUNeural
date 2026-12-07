@@ -47,3 +47,14 @@ def test_live_settings_make_a_valid_file(tmp_path):
                    check=True, capture_output=True, timeout=120)
     rep = validate_file(str(out), s)
     assert rep["ok"], rep
+
+
+def test_split_args_capture_and_mux():
+    from cuneural.stream import StreamSettings, split_args
+    s = StreamSettings()
+    cap, mux = split_args("desktop", "CABLE Output (VB-Audio Virtual Cable)", s, "rtmps://h/live2/KEY", 50400, "cap.progress")
+    assert "gdigrab" in cap and "dshow" not in cap and cap[-1].startswith("udp://127.0.0.1:50400")
+    assert "libx264" in cap and cap[cap.index("-g") + 1] == "60" and "-c:a" not in cap
+    assert "gdigrab" not in mux and "dshow" in mux and mux[mux.index("-c:v") + 1] == "copy"
+    assert mux[mux.index("-c:a") + 1] == "aac" and mux[mux.index("-ar") + 1] == "48000"
+    assert mux[-1] == "rtmps://h/live2/KEY" and mux[mux.index("-f", mux.index("-ac")) + 1] == "flv"

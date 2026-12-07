@@ -1,1 +1,1 @@
-{"note": "attempt 10: duplicate-frame experiment (adds video_split) for game sound (attempt 5 preflight: 78 % duplicated frames with dshow); files only, no RTMP push (the play stream uses the key)", "rtmp": false, "supervisor": false, "dup_experiment": true, "attempt": 10}
+{"note": "attempt 11: split supervisor (screen capture process + mux with game sound) on the real virtual cable to a local RTMP sink; no YouTube push", "rtmp": false, "supervisor": false, "dup_experiment": false, "split_local": true, "attempt": 11}
