@@ -124,6 +124,23 @@ Mock (any OS): `python scripts/train_survival.py --config configs/mock-survival.
   - Reading, mock only: **memory matters on the harder levels.** 5 of 9 recurrent runs reached level 7, against 1 of 9 feed-forward runs, with less than half the steps. recurrent_dynmask, starting from zero, cleared levels 1–4 within 0.2–1.3M steps and reached level 7 fastest. Recurrent + static mask is still the most consistent across seeds.
   - Fairness caveat: the recurrent arms stopped at 2.6–6.8M steps against 10M for the others, and none of them got the all-level evaluation (retention is unmeasured). Fixed in 8cb07d2: a time-boxed arm now also runs the all-level evaluation. Phase 3 (run 47717034576) continues the recurrent and RND arms to the same 10M steps under the same rules.
   - New guard, `--stuck-after N` (ed3cf9a): demote after N evaluations without leaving the chamber. PPO seed 0's stagnation never tripped the collapse guard because it mined a little. It stays off in phase 3 so all arms keep one protocol, and will be tested separately.
+- **Phase 3** (run 47717034576): the recurrent and RND arms continue under the same protocol toward the 10M budget. The recurrent arms are time-boxed again, at 5.8–10M steps, which is at most the budget of the feed-forward arms. The **final all-level evaluation is now measured for every arm** (left_start per level, 8 held-out seeds, stochastic):
+
+| arm | steps | L1 | L2 | L3 | L4 | L5 | L6 | L7 | mean over levels and seeds |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| PPO (phase 2) | 10M × 3 | 1/1/1 | 0/0/.875 | 0/0/.875 | 0/0/0 | 0/0/.375 | 0/.125/0 | 0/0/.375 | 0.27 |
+| MaskablePPO (phase 2) | 10M × 3 | 1/1/1 | 1/1/1 | .125/1/.125 | 0/0/0 | 0/.5/0 | 0/1/0 | 0/.625/0 | 0.45 |
+| MaskablePPO + RND | 10M × 3 | 1/1/0 | 1/1/.125 | .25/0/.125 | 0/0/0 | 0/0/0 | 0/.5/0 | 0/0/0 | 0.24 |
+| RecurrentPPO | 8.1M, 9.6M, 9.5M | 1/1/1 | 1/1/1 | 1/1/.625 | 1/.875/0 | 1/.75/.5 | .75/.625/.5 | .875/.875/.375 | **0.80** |
+| Recurrent + static mask | 7.9M, 10M, 9.6M | 1/1/1 | 0/1/1 | 0/1/1 | 0/1/1 | 0/1/1 | .5/.875/1 | .25/1/1 | 0.74 |
+| Recurrent + per-step mask | 8.3M, 5.8M, 7.8M | 1/1/1 | 1/1/1 | .25/1/1 | 0/1/1 | 0/1/1 | .5/.875/1 | .25/.75/1 | **0.79** |
+
+  - **Selection, mock only.** The recurrent arms win on every measure: progression, retention, and steps used. In 8 of 9 runs they hold most levels, while the feed-forward arms forget levels 3–5.
+    - Best single checkpoints: **recurrent_dynmask seed 2** (7.8M steps) and **recurrent_masked seed 2** (9.6M steps) each escape every level, 1–7, on all 8 held-out seeds. recurrent_dynmask seed 1 nearly matches them with only 5.8M steps.
+    - Recommended algorithm: **recurrent memory + action masking**. Per-step masking (`recurrent_dynmask`, cuneural/masked_recurrent.py) is as good as static masking and needs no static action reduction.
+    - Each arm has one weak seed (static mask seed 0, per-step mask seed 0, recurrent seed 2), so seeds matter.
+  - Labelled mock evaluation videos (held-out seed 100, levels 1–7; "MOCK tile world - not the game" on every frame) are inside the run artifacts. For example: [recurrent_dynmask seed 2](https://github.com/doubleduoYT/CUNeural/actions/runs/47717034576/artifacts/16032139467) escapes all 7 levels in 2–22 steps each, mining 1–5 blocks. [recurrent_masked seed 2](https://github.com/doubleduoYT/CUNeural/actions/runs/47717034576/artifacts/16032438338) escapes all 7.
+  - This is mock evidence only. The mock observations and physics differ from the game, so nothing transfers automatically.
 - Recurrent + mask: SB3-Contrib has no single algorithm for this. `cuneural/reduced.py` removes the statically masked sub-actions exactly, so RecurrentPPO only sees allowed actions.
 
 ## What is NOT done / not verified (honest list)
