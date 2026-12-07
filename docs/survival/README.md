@@ -148,6 +148,17 @@ Mock (any OS): `python scripts/train_survival.py --config configs/mock-survival.
     - Each arm has one weak seed (static mask seed 0, per-step mask seed 0, recurrent seed 2), so seeds matter.
   - Labelled mock evaluation videos (held-out seed 100, levels 1–7; "MOCK tile world - not the game" on every frame) are inside the run artifacts. For example: [recurrent_dynmask seed 2](https://github.com/doubleduoYT/CUNeural/actions/runs/47717034576/artifacts/16032139467) escapes all 7 levels in 2–22 steps each, mining 1–5 blocks. [recurrent_masked seed 2](https://github.com/doubleduoYT/CUNeural/actions/runs/47717034576/artifacts/16032438338) escapes all 7.
   - This is mock evidence only. The mock observations and physics differ from the game, so nothing transfers automatically.
+- **Phase 4** (run 47761942069, mock only; a separate ablation): fresh PPO, MaskablePPO and recurrent_dynmask on the 7-level curriculum with the stagnation guard on (`--stuck-after 10`: demote after 10 evaluations = 1M steps without leaving the chamber). 3 seeds each, time-boxed at 300 min. Comparison job summary:
+
+| arm | steps done (mean) | levels cleared (mean of 3) | steps to clear L1 | final: levels solved | final left_start at current level |
+| --- | --- | --- | --- | --- | --- |
+| PPO | 6.8M | 2.00 | 467k | 1.33 | 0.19 |
+| MaskablePPO | 7.0M | 3.67 | 200k | 1.00 | 0.18 |
+| recurrent_dynmask | 3.9M | **5.67** | 467k | **2.67** | **0.46** |
+
+  - Reading: with the guard, the feed-forward arms still stall well below level 7 (PPO 2.0 and MaskablePPO 3.7 levels cleared). Recurrent + per-step mask clears the most levels with about half the steps, the same ranking as phases 2–3. The guard does **not** fix the feed-forward stall.
+  - The per-level all-level evaluation is in the `mock-comparison` artifact, which this session's network cannot download, so it is not reported here.
+
 - Recurrent + mask: SB3-Contrib has no single algorithm for this. `cuneural/reduced.py` removes the statically masked sub-actions exactly, so RecurrentPPO only sees allowed actions.
 
 ### Real game: fresh-expedition evaluation (eval-game run 47761765872, actual data; answers the baseline question above)
