@@ -162,3 +162,19 @@ def test_mining_per_cell_cap_stops_farming_in_place():
     assert math.isclose(paid, 3 * 0.3) and r.stats["mined"] == 3 and r.stats["mined_unpaid"] == 7
     _, comp, _ = r.step(st(1.5, terrain_removed_delta=1), "right")   # dig through to a new cell: pays again
     assert comp["mining"] > 0
+
+
+def test_pickup_pays_only_new_maximum_and_nourish_needs_a_jump():
+    from cuneural.survival_reward import RewardConfig, SurvivalReward
+    r = SurvivalReward(RewardConfig.from_dict({"verified": ["pos_x", "items", "eat"]}))
+    st = lambda inv, hunger, x=0.0: {"player_found": True, "pos_x": x, "items": {"inv_count": inv}, "hunger": hunger}  # noqa: E731
+    r.reset(st(2, 50.0))
+    _, c, _ = r.step(st(2, 50.0)); assert c["pickup"] == 0
+    _, c, _ = r.step(st(3, 49.9)); assert c["pickup"] > 0          # picked up
+    _, c, _ = r.step(st(2, 49.8)); assert c["pickup"] == 0          # dropped
+    _, c, _ = r.step(st(3, 49.7)); assert c["pickup"] == 0          # re-picked: not a new maximum
+    _, c, _ = r.step(st(3, 49.7)); assert c["nourish"] == 0        # no change
+    _, c, _ = r.step(st(3, 60.0)); assert c["nourish"] > 0          # ate
+    r2 = SurvivalReward(RewardConfig.from_dict({"verified": ["pos_x"]}))
+    r2.reset(st(2, 50.0))
+    _, c, _ = r2.step(st(3, 60.0)); assert c["pickup"] == 0 and c["nourish"] == 0   # unverified: off

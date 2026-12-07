@@ -17,6 +17,10 @@ Terms (all per step, then the total is clipped):
   vitals       capped improvements/deteriorations of verified vitals, off until verified.
   fall         verified large drop, off until verified.
   death        only if death is verified AND the context does not force the player alive.
+  pickup       carried-item count rising above its episode maximum (verified "items"), capped:
+               dropping and re-picking the same item pays nothing.
+  nourish      a jump in hunger or thirst above nourish_min in one step (verified "eat" /
+               "drink"): eating or drinking, not the slow natural drift. Capped per episode.
   step         constant cost.
 
 Invalid samples (missing/non-finite position, teleports) pay nothing and latch
@@ -46,6 +50,8 @@ class RewardWeights:
     vitals: float = 0.05
     fall: float = -0.5
     death: float = -2.0
+    pickup: float = 0.3
+    nourish: float = 0.5
     step: float = -0.001
     clip: float = 1.0
 
@@ -67,6 +73,9 @@ class RewardConfig:
     fall_drop: float = 12.0
     vitals_step_cap: float = 0.2
     vitals_reward_recovery: bool = False   # False: only deterioration counts (natural recovery cannot be farmed)
+    pickup_cap: int = 10                   # paid new-maximum pickups per episode
+    nourish_min: float = 1.0               # one-step hunger/thirst rise that counts as eating/drinking
+    nourish_cap: int = 5
     weights: RewardWeights = field(default_factory=RewardWeights)
     verified: frozenset = frozenset({"pos_x"})
 
@@ -105,6 +114,8 @@ class SurvivalReward:
         self.mined = 0
         self.mined_in: dict = {}
         self.dig_steps = 0
+        self.inv_max = None
+        self.pickups = self.nourished = 0
         self.stats = {"invalid": 0, "missing": 0, "stall_steps": 0, "wall_push_steps": 0,
                       "escapes": 0, "dead_ends": 0, "cells": 0, "mined": 0,
                       "max_dist": 0.0, "max_up": 0.0, "max_down": 0.0}
@@ -137,7 +148,8 @@ class SurvivalReward:
     # -- main ----------------------------------------------------------------
     def step(self, state: Optional[dict], move: str = "none") -> tuple[float, dict, dict]:
         w = self.c.weights
-        comp = {k: 0.0 for k in ("novelty", "escape", "stall", "wall_push", "mining", "dig", "vitals", "fall", "death")}
+        comp = {k: 0.0 for k in ("novelty", "escape", "stall", "wall_push", "mining", "dig", "vitals", "fall", "death",
+                                 "pickup", "nourish")}
         comp["step"] = w.step
         info: dict = {"valid": True, "disabled": sorted(self._disabled_terms())}
 
@@ -239,6 +251,27 @@ class SurvivalReward:
                 and since["max_drop"] >= self.c.fall_drop:
             comp["fall"] = w.fall
 
+        if self.enabled("items"):
+            inv = (state.get("items") or {}).get("inv_count")
+            if _finite(inv):
+                if self.inv_max is None:
+                    self.inv_max = inv
+                elif inv > self.inv_max:
+                    n = min(int(inv - self.inv_max), self.c.pickup_cap - self.pickups)
+                    self.inv_max = inv
+                    if n > 0:
+                        self.pickups += n
+                        self.stats["pickups"] = self.pickups
+                        comp["pickup"] = w.pickup * n
+        if self.prev is not None and self.nourished < self.c.nourish_cap:
+            for sig, need in (("hunger", "eat"), ("thirst", "drink")):
+                a, b = self.prev.get(sig), state.get(sig)
+                if self.enabled(need) and _finite(a) and _finite(b) and b - a >= self.c.nourish_min:
+                    self.nourished += 1
+                    self.stats[f"{need}_events"] = self.stats.get(f"{need}_events", 0) + 1
+                    comp["nourish"] = w.nourish
+                    break
+
         forced = (state.get("context") or {}).get("forced_alive")
         if self.enabled("death") and forced is False and state.get("dead") is True:
             comp["death"] = w.death
@@ -265,7 +298,7 @@ class SurvivalReward:
 
     def _disabled_terms(self) -> Iterable[str]:
         need = {"novelty": ("pos_x",), "mining": ("terrain_removed",), "dig": ("block_damage",), "fall": ("max_drop", "fall_damage"),
-                "death": ("death",)}
+                "death": ("death",), "pickup": ("items",)}
         for term, sigs in need.items():
             if not self.enabled(*sigs):
                 yield term
