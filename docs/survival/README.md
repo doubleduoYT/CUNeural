@@ -74,6 +74,10 @@ Mock (any OS): `python scripts/train_survival.py --config configs/mock-survival.
   - Reading: soft resets keep the same expedition, so every later episode started at the bottom of that pit. The "standing still" in 47662951255 is probably the same trap and not a learned choice; that is not confirmed for 47662951255.
   - Fix (fd899d2): after 2 trapped episodes in a row (≤1 cell, max_dist < 1), training checkpoints, relaunches the game (a fresh expedition) and resumes. The GUI launcher does the same unless the emergency stop was used. The bridge only decides when; nothing moves the player.
   - The launcher self-test with this model on the real game passed again.
+  - The recurrent jobs show the same pattern. recurrent_masked dug 126 units down in episode 1 (26 cells, 48 units of distance), then 12 of the next 13 episodes had 1–2 cells. recurrent_dynmask moved 13 and 21 units in two of the first three episodes, then mostly 1–3 cells.
+  - Cumulative real-game steps: MaskablePPO 21,560, recurrent_masked 20,600, recurrent_dynmask 18,960. The launcher self-test passed for all 3.
+  - Each fresh expedition started with a long dig downward (48–70 units). That is one episode per run, so it is not claimed as a learned skill. The restart gives many fresh-pod episodes to measure it.
+  - Windows packages (no game files): [maskable](https://github.com/doubleduoYT/CUNeural/actions/runs/47691657074/artifacts/16016239404), [recurrent_masked](https://github.com/doubleduoYT/CUNeural/actions/runs/47691657074/artifacts/16017334952), [recurrent_dynmask](https://github.com/doubleduoYT/CUNeural/actions/runs/47691657074/artifacts/16020897748)
 
 **Mock tile world, mining curriculum** (`scripts/compare_report.py`)
 - Setup: 400k steps, stochastic evaluation on 8 held-out seeds, gate left_start≥0.7 and passed_mined≥1.
