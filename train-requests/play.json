@@ -6,17 +6,17 @@
  "policies": [
   {
    "algo": "maskable",
-   "run_id": "47866746440"
+   "run_id": "47874965679"
   },
   {
    "algo": "recurrent_masked",
-   "run_id": "47866746440"
+   "run_id": "47874965679"
   },
   {
    "algo": "recurrent_dynmask",
-   "run_id": "47866746440"
+   "run_id": "47874965679"
   }
  ],
- "note": "Owner request: long real-game play that keeps learning, automatic relaunch, and a YouTube live stream of the recurrent_masked job. Attempt 7 resumes from attempt 6's models (47866746440; recurrent_masked at about 47k real-game steps). Attempt 6 (actual log): the death relaunch worked (1 life ended with reason dead, game relaunched), but the stream never connected: -thread_queue_size is refused by the runner's ffmpeg 9.1. Fixed and verified by stream-test 47873805176 (supervisor, RTMPS, 88 s, no faults).",
- "attempt": 7
+ "note": "Owner request: long real-game play that keeps learning, automatic relaunch, and a YouTube live stream with game sound. Attempt 8 resumes from attempt 7's models (47874965679). New: the stream's split mode (screen capture in its own ffmpeg; 0.3 % duplicate frames with game sound on the runner, 47879783463) and supervisor self-update via stream-control.json supervisor_rev, so later stream fixes need no play restart.",
+ "attempt": 8
 }
