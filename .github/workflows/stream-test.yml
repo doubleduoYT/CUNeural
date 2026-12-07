@@ -1,6 +1,7 @@
 # Short diagnostic for the YouTube stream (owner request): on a Windows runner, check that
 # ffmpeg exists, that desktop capture (gdigrab) works, and that an RTMP push with the
-# YT_STREAM_KEY secret is accepted. ffmpeg errors are printed (GitHub masks the secret).
+# YT_STREAM_KEY secret is accepted, and whether a virtual audio device carries sound
+# (windows/setup_virtual_audio.ps1: a test tone is played and its level measured). ffmpeg errors are printed (GitHub masks the secret).
 # Bounded: one job, 15 minutes. Requested by committing train-requests/stream-test.json.
 name: stream-test
 
@@ -17,6 +18,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 15
     steps:
+      - uses: actions/checkout@v4
       - name: ffmpeg present?
         shell: bash
         run: |
@@ -37,6 +39,8 @@ jobs:
           YT_STREAM_KEY: ${{ secrets.YT_STREAM_KEY }}
         run: |
           export PATH="$PATH:/c/ProgramData/chocolatey/bin"
+          # skip the push while a live play stream uses the same key ("rtmp": false in the request)
+          grep -q '"rtmp": *false' train-requests/stream-test.json && { echo "RTMP push skipped by the request"; exit 0; }
           [ -n "${YT_STREAM_KEY:-}" ] && echo "key length ${#YT_STREAM_KEY}" || { echo "::error::YT_STREAM_KEY empty"; exit 1; }
           ffmpeg -hide_banner -loglevel warning -stats -f gdigrab -framerate 30 -draw_mouse 0 -i desktop \
             -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 \
@@ -45,3 +49,29 @@ jobs:
             -r 30 -fps_mode cfr -pix_fmt yuv420p -g 60 -c:a aac -b:a 128k -ar 44100 -t 60 \
             -f flv "rtmp://a.rtmp.youtube.com/live2/${YT_STREAM_KEY}" 2>&1 | tr '\r' '\n' | grep -vE "^\s*$" | tail -25
           echo "exit ${PIPESTATUS[0]}"
+      - name: Virtual audio device (VB-CABLE, downloaded at run time)
+        id: audio
+        shell: pwsh
+        run: |
+          $env:PATH += ';C:\ProgramData\chocolatey\bin'
+          $dev = & windows\setup_virtual_audio.ps1 | Select-Object -Last 1
+          "audio device: $dev"
+          "device=$dev" | Out-File -Append $env:GITHUB_OUTPUT
+      - name: Audio capture check (play a 440 Hz tone, record it, measure the level)
+        if: steps.audio.outputs.device != 'none' && steps.audio.outputs.device != ''
+        shell: pwsh
+        env:
+          AUDIO_DEV: ${{ steps.audio.outputs.device }}
+        run: |
+          $env:PATH += ';C:\ProgramData\chocolatey\bin'
+          ffmpeg -hide_banner -loglevel error -f lavfi -i "sine=frequency=440:duration=10" -y tone.wav
+          $rec = Start-Process ffmpeg -ArgumentList '-hide_banner','-loglevel','error','-f','dshow','-i',('"audio=' + $env:AUDIO_DEV + '"'),'-t','8','-y','cap.wav' -PassThru -NoNewWindow
+          Start-Sleep -Milliseconds 800
+          (New-Object Media.SoundPlayer (Resolve-Path tone.wav)).PlaySync()
+          $rec.WaitForExit(20000) | Out-Null
+          if (Test-Path cap.wav) {
+            ffmpeg -hide_banner -i cap.wav -af volumedetect -f null - 2>&1 | Select-String 'mean_volume|max_volume'
+          } else { 'no capture file' }
+          # the silent baseline (nothing playing)
+          ffmpeg -hide_banner -loglevel error -f dshow -i "audio=$env:AUDIO_DEV" -t 3 -y quiet.wav
+          ffmpeg -hide_banner -i quiet.wav -af volumedetect -f null - 2>&1 | Select-String 'mean_volume|max_volume'
