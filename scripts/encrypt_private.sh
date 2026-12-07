@@ -11,7 +11,9 @@ tmp=".enc_tmp_$$"
 mkdir -p "$tmp"
 trap 'rm -rf "$tmp"' EXIT
 tar czf "$tmp/private.tgz" $dirs
-openssl rand -out "$tmp/key.bin" 32
+# hex text key: Windows openssl reads a binary pass file in text mode and stops at a 0x1A byte,
+# so a binary key could be read differently on Windows (encrypt) and Linux (decrypt)
+openssl rand -hex -out "$tmp/key.bin" 32
 openssl enc -aes-256-cbc -pbkdf2 -salt -in "$tmp/private.tgz" -out private_diagnostics.tgz.enc -pass file:"$tmp/key.bin"
 openssl pkeyutl -encrypt -pubin -inkey "$pub" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 \
   -in "$tmp/key.bin" -out private_diagnostics.key.enc

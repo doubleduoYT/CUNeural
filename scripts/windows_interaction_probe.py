@@ -178,47 +178,69 @@ def main():
                     "near_usable": (i1.get("near_usable") or 0) - (i0.get("near_usable") or 0),
                     **{k: round((s1.get(k) or 0) - (s0.get(k) or 0), 3) for k in VITALS}}
 
-        def eat_replication(n_item=6, n_ctrl=4):
-            """Controlled test of probe v2's finding (right-click on an in-range food item took a
-            bite). Trials alternate between the nearest in-range loose item and empty space near the
-            player (control). The inventory wheel is never opened. Public: vitals deltas only."""
-            res = {"item": [], "control": []}
+        def eat_replication():
+            """Controlled eating test on the nearest in-range loose item (verification, not learned).
+            Run 47795491019: 6 plain right-clicks on an in-range food item gave nothing; in probe v2 a
+            right-click took a bite while the inventory wheel was open (opened by a press-drag-release
+            onto the player). Arms, in order, each with its own control (empty space, same input):
+              A  right-click, wheel closed (repeat of the null result)
+              B  right hold 1.5 s, wheel closed
+              W  open the wheel (drag from empty space onto the player), then right-click the item
+              WC wheel open, right-click empty space (control)
+            Public: vitals deltas per trial and jump counts per arm."""
             d0 = items(gs()).get("nearest_item")
             if d0 is None or d0 > 35:
                 mark("eat_approach", distance=d0, in_range=False, skipped="nearest item too far for a scripted approach")
                 return
             d = walk_towards("item")
-            mark("eat_approach", distance=d, in_range=d is not None and d <= (items(gs()).get("range") or 2.0))
-            for i in range(max(n_item, n_ctrl)):
-                for arm in ("item", "control"):
-                    if len(res[arm]) >= (n_item if arm == "item" else n_ctrl):
-                        continue
-                    s = gs(); it = items(s)
-                    if arm == "item":
-                        if (it.get("nearest_item") or 99) > (it.get("range") or 2.0):
-                            if walk_towards("item", budget=40) is None:
-                                continue
-                            s = gs(); it = items(s)
-                            if (it.get("nearest_item") or 99) > (it.get("range") or 2.0):
-                                continue
-                        aim_world(it["nearest_item_pos"], tol=0.2)
-                    else:
-                        px, py = s.get("pos_x") or 0.0, s.get("pos_y") or 0.0
-                        aim_world((px, py + 3.5), tol=0.4)      # air above the head: no item there
-                    s0 = gs(); act(("mouse", "right", 0.15)); time.sleep(1.5); s1 = gs()
-                    name = f"eat_{arm}_{len(res[arm])}"
-                    raw[name] = {"before": s0, "after": s1}
-                    shot(name)
-                    dd = diff(s0, s1)
-                    res[arm].append(dd)
-                    mark(name, distance=items(s0).get("nearest_item") if arm == "item" else None, **dd)
+            rng = items(gs()).get("range") or 2.0
+            mark("eat_approach", distance=d, in_range=d is not None and d <= rng)
+            if d is None or d > rng:
+                return
+
+            def on_item():
+                it = items(gs())
+                if (it.get("nearest_item") or 99) > rng:
+                    return False
+                return aim_world(it["nearest_item_pos"], tol=0.2)
+
+            def on_space():
+                s = gs()
+                return aim_world(((s.get("pos_x") or 0.0), (s.get("pos_y") or 0.0) + 3.5), tol=0.4)
+
+            def open_wheel():
+                on_space(); drag_to_player(0.6); time.sleep(0.8)
+
+            res = {}
+
+            def trial(arm, aim, spec, i):
+                if not aim():
+                    return
+                s0 = gs(); act(spec); time.sleep(1.5); s1 = gs()
+                name = f"eat_{arm}_{i}"
+                raw[name] = {"before": s0, "after": s1}
+                shot(name)
+                dd = diff(s0, s1)
+                res.setdefault(arm, []).append(dd)
+                mark(name, **dd)
+
+            for i in range(3):
+                trial("A_right_click", on_item, ("mouse", "right", 0.15), i)
+                trial("A_control", on_space, ("mouse", "right", 0.15), i)
+            for i in range(2):
+                trial("B_right_hold", on_item, ("mouse", "right", 1.5), i)
+                trial("B_control", on_space, ("mouse", "right", 1.5), i)
+            open_wheel(); shot("wheel_opened")
+            for i in range(3):
+                trial("W_right_click", on_item, ("mouse", "right", 0.15), i)
+                trial("WC_control", on_space, ("mouse", "right", 0.15), i)
             for arm, rows in res.items():
-                if rows:
-                    mark(f"eat_summary_{arm}", n=len(rows),
-                         hunger_jumps=sum(r["hunger"] >= 1.0 for r in rows),
-                         thirst_jumps=sum(r["thirst"] >= 1.0 for r in rows),
-                         hunger_mean=round(sum(r["hunger"] for r in rows) / len(rows), 3),
-                         thirst_mean=round(sum(r["thirst"] for r in rows) / len(rows), 3))
+                mark(f"eat_summary_{arm}", n=len(rows),
+                     hunger_jumps=sum(r["hunger"] >= 1.0 for r in rows),
+                     thirst_jumps=sum(r["thirst"] >= 1.0 for r in rows),
+                     hunger_mean=round(sum(r["hunger"] for r in rows) / len(rows), 3),
+                     thirst_mean=round(sum(r["thirst"] for r in rows) / len(rows), 3))
+            mark("eat_summary_item", done=True)
 
         if args.focus == "eat":
             eat_replication()
