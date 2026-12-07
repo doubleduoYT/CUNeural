@@ -6,17 +6,17 @@
  "policies": [
   {
    "algo": "maskable",
-   "run_id": "47806294424"
+   "run_id": "47835037575"
   },
   {
    "algo": "recurrent_masked",
-   "run_id": "47806294424"
+   "run_id": "47835037575"
   },
   {
    "algo": "recurrent_dynmask",
-   "run_id": "47806294424"
+   "run_id": "47835037575"
   }
  ],
- "note": "Owner request: long real-game play that keeps learning, automatic relaunch, and a YouTube live stream of the recurrent_masked job. Attempt 5 resumes from attempt 4's models (47806294424; recurrent_masked at 41,135 real-game steps) with the supervised stream (scripts/stream_supervisor.py: separate process, watchdog, exponential backoff, RTMPS, owner control via train-requests/stream-control.json). Attempt 4's ffmpeg sent 78 % duplicated frames once the game audio input was added (screen capture starved); the dshow buffer is smaller now and the watchdog falls back to silent audio after two duplicate floods. This restart is the one needed to replace the old stream loop; later stream fixes restart only ffmpeg.",
- "attempt": 5
+ "note": "Owner request: long real-game play that keeps learning, automatic relaunch, and a YouTube live stream of the recurrent_masked job. Attempt 6 resumes from attempt 5's models (47835037575; recurrent_masked at about 45.9k real-game steps). Attempt 5 (actual log): no relaunch in 2.5 h after a death (the bridge sent no death field), and the stream's silent fallback after 2 duplicate floods was permanent. Fixes: bridge death fields + cuneural/liveness.py; game sound returns after 10 min (doubling); separate input queues for screen and sound.",
+ "attempt": 6
 }

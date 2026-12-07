@@ -66,7 +66,9 @@ class StreamSettings:
 def input_args(video: str, audio_device: str | None, settings: StreamSettings) -> list[str]:
     """video: 'desktop' (Windows screen, gdigrab) or 'test' (synthetic, for mock tests)."""
     if video == "desktop":
-        v = ["-f", "gdigrab", "-framerate", str(settings.fps), "-draw_mouse", "0", "-i", "desktop"]
+        # each input gets its own large packet queue so a blocking audio read cannot stall the screen grab
+        v = ["-thread_queue_size", "1024", "-f", "gdigrab", "-framerate", str(settings.fps), "-draw_mouse", "0",
+             "-i", "desktop"]
     elif video == "test":
         v = ["-re", "-f", "lavfi", "-i", f"testsrc2=size=1280x720:rate={settings.fps}"]
     else:
@@ -74,7 +76,8 @@ def input_args(video: str, audio_device: str | None, settings: StreamSettings) -
     if settings.audio == "game" and audio_device:
         # small capture buffer: with the default, dshow's blocking reads throttled the screen capture
         # to about 8 fps (attempt 4: 78 % duplicated frames)
-        a = ["-f", "dshow", "-audio_buffer_size", "50", "-rtbufsize", "64M", "-i", f"audio={audio_device}"]
+        a = ["-thread_queue_size", "1024", "-f", "dshow", "-audio_buffer_size", "50", "-rtbufsize", "64M",
+             "-i", f"audio={audio_device}"]
     elif settings.audio == "game" and video == "test":
         a = ["-f", "lavfi", "-i", f"sine=frequency=440:sample_rate={settings.audio_rate}"]
     else:
