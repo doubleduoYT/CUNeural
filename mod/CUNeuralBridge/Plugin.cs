@@ -744,6 +744,31 @@ namespace CUNeural.Bridge
             sb.Append(",\"range\":").Append(Json.Num(range));
             var nearestItem = Nearest(sb, "item", itemT, pos, range, carried, null);
             ItemStats(sb, "nearest_item", nearestItem);
+            // the 8 nearest loose items (position, name, use info) so a test or a policy feature can
+            // pick a reachable or edible one, not only the nearest
+            var near = new List<KeyValuePair<float, Component>>();
+            if (itemT != null)
+                foreach (var o in UnityEngine.Object.FindObjectsOfType(itemT))
+                {
+                    var c = o as Component;
+                    if (c == null || carried.Contains(o)) continue;
+                    var cp = c.transform.position;
+                    near.Add(new KeyValuePair<float, Component>(
+                        (float)Math.Sqrt((cp.x - pos.x) * (cp.x - pos.x) + (cp.y - pos.y) * (cp.y - pos.y)), c));
+                }
+            near.Sort((x, y) => x.Key.CompareTo(y.Key));
+            sb.Append(",\"near_items\":[");
+            for (int i = 0; i < near.Count && i < 8; i++)
+            {
+                var c = near[i].Value; var cp = c.transform.position;
+                sb.Append(i > 0 ? "," : "").Append("{\"d\":").Append(Json.Num(near[i].Key))
+                  .Append(",\"pos\":[").Append(Json.Num(cp.x)).Append(",").Append(Json.Num(cp.y)).Append("]")
+                  .Append(",\"name\":").Append(Json.Str(c.gameObject.name));
+                var tmp = new StringBuilder();
+                ItemStats(tmp, "i", c);
+                sb.Append(tmp.ToString()).Append("}");
+            }
+            sb.Append("]");
             Nearest(sb, "container", T("Container"), pos, range, null, "itemCount");
             Nearest(sb, "usable", T("UsableObject"), pos, range, null, null);
             // body slots (hands, back, mouth...): which item each holds, as far as the slot object shows it

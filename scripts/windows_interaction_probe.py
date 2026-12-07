@@ -120,7 +120,7 @@ def main():
                 time.sleep(0.3)
             return False
 
-        def walk_towards(kind, budget=120.0):
+        def walk_towards(kind, budget=120.0, target=None):
             """Scripted approach (verification only, not learned): walk, jump and dig (left-hold on
             the cell next to / below the player, the verified mining input) until the target kind
             is within the bridge's interaction range. Gives up after 25 s without progress."""
@@ -128,7 +128,7 @@ def main():
             best, best_t = None, time.time()
             while time.time() < end:
                 s = gs(); it = items(s)
-                d, pos = it.get(f"nearest_{kind}"), it.get(f"nearest_{kind}_pos")
+                d, pos = target(it) if target else (it.get(f"nearest_{kind}"), it.get(f"nearest_{kind}_pos"))
                 if d is None or pos is None:
                     return None
                 rng = it.get("range") or 2.0
@@ -166,7 +166,8 @@ def main():
                     if dy > 1.0:
                         pyautogui.keyDown("space"); time.sleep(0.15); pyautogui.keyUp("space")
                     time.sleep(0.5); pyautogui.keyUp(key)
-            return items(gs()).get(f"nearest_{kind}")
+            it = items(gs())
+            return (target(it)[0] if target else it.get(f"nearest_{kind}"))
 
         def drag_to_player(_secs):
             """Candidate pick-up gesture: press on the target, drag to the player, release."""
@@ -210,21 +211,44 @@ def main():
               W  open the wheel (drag from empty space onto the player), then right-click the item
               WC wheel open, right-click empty space (control)
             Public: vitals deltas per trial and jump counts per arm."""
-            d0 = items(gs()).get("nearest_item")
-            if d0 is None or d0 > 60:
-                mark("eat_approach", distance=d0, in_range=False, skipped="nearest item too far for a scripted approach")
+            # pick the cheapest of the 8 nearest items to reach: walking sideways and digging down
+            # are easy, climbing is hard. Tracked by position afterwards (items barely move).
+            s = gs(); it = items(s)
+            px, py = s.get("pos_x") or 0.0, s.get("pos_y") or 0.0
+            cands = [c for c in (it.get("near_items") or []) if c.get("pos") and c.get("d") is not None and c["d"] <= 60]
+            if not cands:
+                mark("eat_approach", distance=it.get("nearest_item"), in_range=False, skipped="no item within 60 units")
                 return
-            d = walk_towards("item", budget=240.0)
+            def cost(c):
+                dx, dy = c["pos"][0] - px, c["pos"][1] - py
+                return abs(dx) + 3 * max(0.0, dy) + 1.0 * max(0.0, -dy)
+            goal = min(cands, key=cost)["pos"]
+            raw["eat_candidates"] = cands
+
+            def tracked(it):
+                best = None
+                for c in it.get("near_items") or []:
+                    if not c.get("pos"):
+                        continue
+                    e = abs(c["pos"][0] - goal[0]) + abs(c["pos"][1] - goal[1])
+                    if e < 3.0 and (best is None or e < best[0]):
+                        best = (e, c)
+                if best is None:
+                    return None, None
+                goal[:] = best[1]["pos"]
+                return best[1]["d"], best[1]["pos"]
+
+            d = walk_towards("item", budget=240.0, target=tracked)
             rng = items(gs()).get("range") or 2.0
-            mark("eat_approach", distance=d, in_range=d is not None and d <= rng)
+            mark("eat_approach", distance=d, in_range=d is not None and d <= rng, start_cost=round(cost({"pos": goal}), 1))
             if d is None or d > rng:
                 return
 
             def on_item():
-                it = items(gs())
-                if (it.get("nearest_item") or 99) > rng:
+                d, pos = tracked(items(gs()))
+                if d is None or d > rng:
                     return False
-                return aim_world(it["nearest_item_pos"], tol=0.2)
+                return aim_world(pos, tol=0.2)
 
             def on_space():
                 s = gs()
@@ -235,9 +259,10 @@ def main():
 
             res = {}
             it0 = items(gs())
-            raw["eat_target_stats"] = {k: it0.get(k) for k in it0 if k.startswith("nearest_item")}
-            mark("eat_target", usable=it0.get("nearest_item_usable"), lmb=it0.get("nearest_item_lmb"),
-                 hands_only=it0.get("nearest_item_hands_only"), held_before=held(it0),
+            tgt = next((c for c in it0.get("near_items") or [] if c.get("pos") == goal), {})
+            raw["eat_target_stats"] = tgt
+            mark("eat_target", usable=tgt.get("i_usable"), lmb=tgt.get("i_lmb"),
+                 hands_only=tgt.get("i_hands_only"), held_before=held(it0),
                  ui_found=(it0.get("ui") or {}).get("found"), radial_open=(it0.get("ui") or {}).get("radial_open"))
 
             def trial(arm, aim, spec, i):
