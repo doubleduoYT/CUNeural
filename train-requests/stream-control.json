@@ -1,10 +1,1 @@
-{
- "reconnect": 0,
- "enabled": true,
- "audio": "game",
- "width": 1280,
- "height": 720,
- "fps": 30,
- "video_kbps": 2500,
- "note": "Read by the running stream supervisor every 60 s; changes restart only ffmpeg (game and learning keep running). reconnect: raise to force a new connection. enabled: false stops streaming. audio: game | silent. width x height: 1280x720, 854x480, 1920x1080 or 640x360. fps: 24/25/30/60. video_kbps: 500-9000."
-}
+{"reconnect": 1, "enabled": true, "audio": "silent", "width": 1280, "height": 720, "fps": 30, "video_kbps": 2500, "note": "diagnostic: attempt 6 cannot connect with game sound (12 launches, frame 0); try silent to isolate the audio input"}
