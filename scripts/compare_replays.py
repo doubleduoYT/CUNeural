@@ -10,6 +10,7 @@ import torch
 from stable_baselines3 import PPO
 
 from cuneural.cli import fingerprint
+from cuneural.exploration import with_red_progress_guard
 
 
 def observations(folder, size, stack, height, width):
@@ -54,6 +55,12 @@ def main():
         "backend": "vision", "stage": config["stage"], "model": "cnn",
         "profile_sha256": fingerprint(config, args.config.resolve().parent),
     }
+    accepted = [expected]
+    if config.get("scenario") == "exploration":
+        accepted.append({
+            **expected,
+            "profile_sha256": fingerprint(with_red_progress_guard(config), args.config.resolve().parent),
+        })
     sides = {key: [index for index, action in enumerate(config["actions"]) if key in action.get("keys", [])]
              for key in ("a", "d")}
     if not all(sides.values()) or set(sides["a"]).intersection(sides["d"]):
@@ -61,13 +68,13 @@ def main():
     torch.set_num_threads(2)
     models = []
     for path in args.checkpoint:
-        if json.loads(path.with_suffix(".json").read_text(encoding="utf-8")) != expected:
+        if json.loads(path.with_suffix(".json").read_text(encoding="utf-8")) not in accepted:
             parser.error(f"Replay profile and checkpoint differ: {path}")
         models.append((path, PPO.load(path, device="cpu")))
     _, _, width, height = config["vision"]["region"]
     for folder in args.replay:
         report = json.loads((folder / "evaluation.json").read_text(encoding="utf-8"))
-        if any(report.get(key) != value for key, value in expected.items()):
+        if {key: report.get(key) for key in expected} not in accepted:
             parser.error(f"Replay profile differs from the requested configuration: {folder}")
         frames = list(observations(folder, config["frame_size"], config["stack"], height, width))
         if not frames:
