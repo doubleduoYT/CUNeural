@@ -4,9 +4,19 @@
  "stream_algo": "recurrent_masked",
  "record_steps": 0,
  "policies": [
-  {"algo": "maskable", "run_id": "47720961321"},
-  {"algo": "recurrent_masked", "run_id": "47720961321"},
-  {"algo": "recurrent_dynmask", "run_id": "47720961321"}
+  {
+   "algo": "maskable",
+   "run_id": "47720961321"
+  },
+  {
+   "algo": "recurrent_masked",
+   "run_id": "47720961321"
+  },
+  {
+   "algo": "recurrent_dynmask",
+   "run_id": "47720961321"
+  }
  ],
- "note": "Owner request: long real-game play that keeps learning (PPO updates continue during play, resumed from run 47720961321's checkpoints), automatic game relaunch after a game exit, bridge-reported death (liveness only, not reward), lost player or trapped expedition, and a YouTube live stream (30 fps constant output) of the recurrent_masked job for the whole run. The stream key is only in the YT_STREAM_KEY secret."
+ "note": "Owner request: long real-game play that keeps learning (PPO updates continue during play, resumed from run 47720961321's checkpoints), automatic game relaunch after a game exit, bridge-reported death (liveness only, not reward), lost player or trapped expedition, and a YouTube live stream (30 fps constant output) of the recurrent_masked job for the whole run. The stream key is only in the YT_STREAM_KEY secret. Attempt 2: the first attempt (47775043830) could not stream (ffmpeg 9.1 rejected -thread_queue_size); fixed and verified by a 60 s test push (47776340626, 30 fps).",
+ "attempt": 2
 }
