@@ -1,1 +1,1 @@
-{"note": "attempt 11: split supervisor (screen capture process + mux with game sound) on the real virtual cable to a local RTMP sink; no YouTube push", "rtmp": false, "supervisor": false, "dup_experiment": false, "split_local": true, "attempt": 11}
+{"note": "attempt 12: owner sees good connection but no picture; analyse what the live push sends (start, key frames, A/V interleave, stream flags) in split and single mode, local sink only; no YouTube push", "rtmp": false, "supervisor": false, "dup_experiment": false, "split_local": false, "ingest_analysis": true, "attempt": 12}
