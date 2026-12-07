@@ -1,1 +1,1 @@
-{"note": "attempt 7: the play stream fails with silent audio too (17 launches, frame 0) while a plain RTMP push works; run the supervisor with the play job arguments to RTMPS for 90 s to read the fault", "rtmp": false, "supervisor": true, "attempt": 7}
+{"note": "attempt 8: verify the fix (no -thread_queue_size) with the supervisor and the play job arguments to RTMPS for 90 s before restarting the play", "rtmp": false, "supervisor": true, "attempt": 8}

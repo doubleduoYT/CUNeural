@@ -160,6 +160,9 @@ jobs:
           fr, du = int(prog.get("frame", 0) or 0), int(prog.get("dup_frames", 0) or 0)
           rep["dup_share"] = round(du / fr, 3) if fr else None
           print("stream preflight:", json.dumps(rep))
+          if not rep["ok"]:
+              # visible in the run's annotations while the job keeps playing and learning
+              print("::error::stream preflight failed (ffmpeg rc %s): %s" % (r.returncode, r.stderr.strip()[-300:].replace("\n", " | ")))
           PY
       - name: Long play (relaunch after every death / lost player / trapped expedition / crash)
         shell: bash
