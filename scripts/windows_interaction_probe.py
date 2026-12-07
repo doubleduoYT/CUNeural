@@ -134,25 +134,38 @@ def main():
                 rng = it.get("range") or 2.0
                 if d <= rng:
                     return d
-                if best is None or d < best - 0.5:
+                close = d < 4.0
+                if best is None or d < best - (0.2 if close else 0.5):
                     best, best_t = d, time.time()
-                elif time.time() - best_t > 25:
+                elif time.time() - best_t > (50 if close else 25):
                     break
                 px, py = s.get("pos_x") or 0.0, s.get("pos_y") or 0.0
                 dx, dy = pos[0] - px, pos[1] - py
                 if d < 5.0:
-                    # close: dig straight toward the target (1 block along the line), then step / jump
-                    n = max(d, 1e-6)
-                    aim_world((px + dx / n * 1.2, py + dy / n * 1.2), tries=4, tol=0.4)
-                    pyautogui.mouseDown(button="left"); time.sleep(2.0); pyautogui.mouseUp(button="left")
-                    if abs(dx) > 0.3:
-                        key = "d" if dx > 0 else "a"
-                        pyautogui.keyDown(key)
-                        if dy > 0.5:
+                    # close: rotate short moves. Never hold the mouse on the target itself (a left hold
+                    # on an item can move or take it): dig only cells at least 0.8 from the target.
+                    step = getattr(walk_towards, "_k", 0); walk_towards._k = step + 1
+                    sx = 1.0 if dx > 0 else -1.0
+                    def dig_at(cx, cy):
+                        if abs(cx - pos[0]) + abs(cy - pos[1]) < 0.8:
+                            return
+                        aim_world((cx, cy), tries=4, tol=0.4)
+                        pyautogui.mouseDown(button="left"); time.sleep(2.0); pyautogui.mouseUp(button="left")
+                    kind_ = step % 4
+                    if kind_ == 0 and abs(dx) > 0.3:                       # short step
+                        k = "d" if dx > 0 else "a"
+                        pyautogui.keyDown(k); time.sleep(0.25); pyautogui.keyUp(k)
+                    elif kind_ == 1:                                       # dig the cell beside, at body height
+                        dig_at(px + sx, py + (0.5 if dy > 0 else -0.5))
+                    elif kind_ == 2 and dy < -0.5:                         # target below: dig under the feet
+                        dig_at(px + 0.3 * sx, py - 1.5)
+                    elif kind_ == 3:                                       # step + jump (verified 0.45 s hold)
+                        k = "d" if dx > 0 else "a"
+                        pyautogui.keyDown(k)
+                        if dy > 0.3:
                             pyautogui.keyDown("space"); time.sleep(0.45); pyautogui.keyUp("space")
-                        time.sleep(0.35); pyautogui.keyUp(key)
-                    elif dy > 0.5:
-                        pyautogui.keyDown("space"); time.sleep(0.45); pyautogui.keyUp("space")
+                        time.sleep(0.3); pyautogui.keyUp(k)
+                    time.sleep(0.3)
                     continue
                 if dy < -1.0 and abs(dx) < max(1.5, abs(dy)):
                     dig = (px + (0.6 if dx > 0 else -0.6 if dx < 0 else 0.0), py - 1.2)   # dig down
