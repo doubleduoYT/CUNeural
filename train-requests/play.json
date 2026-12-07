@@ -6,17 +6,17 @@
  "policies": [
   {
    "algo": "maskable",
-   "run_id": "47835037575"
+   "run_id": "47866746440"
   },
   {
    "algo": "recurrent_masked",
-   "run_id": "47835037575"
+   "run_id": "47866746440"
   },
   {
    "algo": "recurrent_dynmask",
-   "run_id": "47835037575"
+   "run_id": "47866746440"
   }
  ],
- "note": "Owner request: long real-game play that keeps learning, automatic relaunch, and a YouTube live stream of the recurrent_masked job. Attempt 6 resumes from attempt 5's models (47835037575; recurrent_masked at about 45.9k real-game steps). Attempt 5 (actual log): no relaunch in 2.5 h after a death (the bridge sent no death field), and the stream's silent fallback after 2 duplicate floods was permanent. Fixes: bridge death fields + cuneural/liveness.py; game sound returns after 10 min (doubling); separate input queues for screen and sound.",
- "attempt": 6
+ "note": "Owner request: long real-game play that keeps learning, automatic relaunch, and a YouTube live stream of the recurrent_masked job. Attempt 7 resumes from attempt 6's models (47866746440; recurrent_masked at about 47k real-game steps). Attempt 6 (actual log): the death relaunch worked (1 life ended with reason dead, game relaunched), but the stream never connected: -thread_queue_size is refused by the runner's ffmpeg 9.1. Fixed and verified by stream-test 47873805176 (supervisor, RTMPS, 88 s, no faults).",
+ "attempt": 7
 }
