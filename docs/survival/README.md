@@ -79,6 +79,13 @@ Mock (any OS): `python scripts/train_survival.py --config configs/mock-survival.
   - Each fresh expedition started with a long dig downward (48–70 units). That is one episode per run, so it is not claimed as a learned skill. The restart gives many fresh-pod episodes to measure it.
   - Windows packages (no game files): [maskable](https://github.com/doubleduoYT/CUNeural/actions/runs/47691657074/artifacts/16016239404), [recurrent_masked](https://github.com/doubleduoYT/CUNeural/actions/runs/47691657074/artifacts/16017334952), [recurrent_dynmask](https://github.com/doubleduoYT/CUNeural/actions/runs/47691657074/artifacts/16020897748)
 
+- Run 47720961321 (all three resumed, with trapped-expedition restarts):
+  - Cumulative steps: MaskablePPO 30,060, recurrent_masked 31,460, recurrent_dynmask 27,520. The launcher self-test with each trained model on the real game passed for all 3.
+  - The restarts work: 2–4 game launches per job.
+  - Every fresh expedition again began with a long dig or fall downward. MaskablePPO's fresh launches reached 31–263 units of distance (max_down 30–316), and recurrent_masked reached 12–58.
+  - After that the episodes went back to 1–3 cells, with the trapped episodes in between.
+  - Is that first dig learned, or would any policy do it? The answer needs a baseline, so run 47761765872 (`eval-game`) runs 8 fresh expeditions per policy, relaunching the game each time with the same seeds. It compares the three trained checkpoints with an untrained MaskablePPO policy.
+
 **Mock tile world, mining curriculum** (`scripts/compare_report.py`)
 - Setup: 400k steps, stochastic evaluation on 8 held-out seeds, gate left_start≥0.7 and passed_mined≥1.
 - 4-level curriculum, by arm:

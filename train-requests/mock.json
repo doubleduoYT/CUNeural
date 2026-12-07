@@ -1,11 +1,11 @@
 {
-  "arms": ["recurrent", "recurrent_masked", "recurrent_dynmask", "maskable_rnd"],
+  "arms": ["ppo", "maskable", "recurrent_dynmask"],
   "seeds": [0, 1, 2],
   "steps": 10000000,
   "max_minutes": 300,
-  "resume_run_id": "47684121229",
+  "resume_run_id": "",
   "replay": 0.25,
   "max_parallel": 20,
-  "stuck_after": 0,
-  "note": "Phase 3 (mock only): time-boxed arms of phase 2 continue to the same 10M-step budget as ppo/maskable, same protocol (stuck_after stays 0 so all arms are compared under one rule). Time-boxed arms now also get the all-level evaluation."
+  "stuck_after": 10,
+  "note": "Phase 4 (mock only), a separate ablation, not part of the phase 1-3 comparison: fresh runs with the stagnation guard (demote after 10 evaluations = 1M steps without leaving the chamber). Question: does it stop the feed-forward arms (PPO, MaskablePPO) from stalling at level 4 and forgetting levels 3-5, and does it change the recurrent per-step-mask arm? Compare against phases 1-3 at equal steps."
 }
