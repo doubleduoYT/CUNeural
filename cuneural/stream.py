@@ -72,7 +72,9 @@ def input_args(video: str, audio_device: str | None, settings: StreamSettings) -
     else:
         raise ValueError(video)
     if settings.audio == "game" and audio_device:
-        a = ["-f", "dshow", "-i", f"audio={audio_device}"]
+        # small capture buffer: with the default, dshow's blocking reads throttled the screen capture
+        # to about 8 fps (attempt 4: 78 % duplicated frames)
+        a = ["-f", "dshow", "-audio_buffer_size", "50", "-rtbufsize", "64M", "-i", f"audio={audio_device}"]
     elif settings.audio == "game" and video == "test":
         a = ["-f", "lavfi", "-i", f"sine=frequency=440:sample_rate={settings.audio_rate}"]
     else:

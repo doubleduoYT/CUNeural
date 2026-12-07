@@ -155,6 +155,9 @@ jobs:
           rep = validate_file("preflight.flv", s)
           rep["ffmpeg_rc"] = r.returncode
           rep["audio_input"] = "game (virtual cable)" if dev else "silent"
+          prog = dict(l.strip().split("=", 1) for l in open("preflight.progress") if "=" in l) if os.path.exists("preflight.progress") else {}
+          fr, du = int(prog.get("frame", 0) or 0), int(prog.get("dup_frames", 0) or 0)
+          rep["dup_share"] = round(du / fr, 3) if fr else None
           print("stream preflight:", json.dumps(rep))
           PY
       - name: Long play (relaunch after every death / lost player / trapped expedition / crash)
@@ -191,7 +194,7 @@ jobs:
             # public log every 5 minutes: supervisor status (no key) and, if OAuth secrets exist, YouTube's
             # own broadcast / stream status
             ( while [ ! -f stream.stop ]; do sleep 300
-                echo "stream status $(date -u +%T): $(cat runs/play/stream/status.json 2>/dev/null | python -c "import json,sys; s=json.load(sys.stdin); print({k: s.get(k) for k in ('state','pid','launches','faults','frame','fps','speed','bitrate','connected_s')})" 2>/dev/null)"
+                echo "stream status $(date -u +%T): $(cat runs/play/stream/status.json 2>/dev/null | python -c "import json,sys; s=json.load(sys.stdin); print({k: s.get(k) for k in ('state','pid','launches','faults','audio','frame','dup_frames','fps','speed','bitrate','connected_s')})" 2>/dev/null)"
                 python scripts/youtube_status.py 2>/dev/null | sed 's/^/youtube: /'
               done ) &
             echo "live stream supervisor started"

@@ -12,6 +12,8 @@ Watchdog faults (each ends the connection; the supervisor reconnects with expone
   frame_stall    the encoded frame count did not increase for --stall-seconds
   data_stall     the bytes sent did not increase for --stall-seconds
   slow           encoding speed below 0.8x for --stall-seconds (the stream would fall behind)
+  dup_flood      over half of the new frames are duplicates (the screen capture is starved); after
+                 two dup floods with game sound the supervisor falls back to a silent audio track
 Backoff: min(cap, base * 2**n) seconds plus up to 20 % jitter; n resets once a connection has been
 healthy for --stable-seconds. A control change restarts immediately (no backoff).
 
@@ -81,6 +83,7 @@ class Supervisor:
         self.last_fault = None
         self.restart_now = False
         self._gh_t = 0.0
+        self.forced_silent = False
 
     # ---- output ---------------------------------------------------------------------------
     def event(self, kind, **kw):
@@ -96,7 +99,8 @@ class Supervisor:
               "launches": self.launches, "faults": self.faults,
               "last_fault": self.last_fault, "backoff_n": self.fail_n,
               "connected_s": round(time.time() - self.connected_at, 1) if self.connected_at else None,
-              "frame": int(p.get("frame", 0) or 0), "fps": p.get("fps"), "speed": p.get("speed"),
+              "frame": int(p.get("frame", 0) or 0), "dup_frames": int(p.get("dup_frames", 0) or 0),
+              "drop_frames": int(p.get("drop_frames", 0) or 0), "audio": self.settings.audio, "fps": p.get("fps"), "speed": p.get("speed"),
               "bitrate": p.get("bitrate"), "total_size": int(p.get("total_size", 0) or 0),
               "settings": self.settings.__dict__, "control_reconnect": self.control.get("reconnect")}
         tmp = self.status_path.with_suffix(".tmp")
@@ -138,6 +142,8 @@ class Supervisor:
         first = self.control_raw is None
         changed = (c.get("reconnect") != self.control.get("reconnect")) or new.__dict__ != self.settings.__dict__ \
             or c.get("enabled", True) != self.control.get("enabled", True)
+        if self.forced_silent and c.get("audio") == self.control.get("audio"):
+            new.audio = "silent"
         self.control, self.control_raw, self.settings = c, raw, new
         if not first and changed:
             self.event("control_change", reconnect=c.get("reconnect"), enabled=c.get("enabled", True),
@@ -218,7 +224,8 @@ class Supervisor:
             speed = float(sp.rstrip("x")) if sp not in ("", "N/A") else None
         except ValueError:
             speed = None
-        hist.append((now, frame, size, speed))
+        dup = int(self.prog.get("dup_frames", 0) or 0)
+        hist.append((now, frame, size, speed, dup))
         while hist and now - hist[0][0] > self.a.stall_seconds:
             hist.popleft()
         if now - self.prog_t > self.a.stall_seconds:
@@ -231,6 +238,9 @@ class Supervisor:
             sps = [h[3] for h in hist if h[3] is not None]
             if sps and max(sps) < 0.8:
                 return "slow"
+            df, dd = hist[-1][1] - hist[0][1], hist[-1][4] - hist[0][4]
+            if df > 0 and dd / df > self.a.dup_ratio:
+                return "dup_flood"
         if self.connected_at is None and frame > 0 and size > 0:
             self.connected_at = now
             self.event("connected", frame=frame, bytes=size)
@@ -291,6 +301,10 @@ class Supervisor:
             self.event("fault", fault=name, exit_code=code, backoff_s=round(wait, 1), n=self.fail_n,
                        stderr_tail=tail[-400:])
             self.fail_n += 1
+            if name == "dup_flood" and self.faults[name] >= 2 and self.settings.audio == "game":
+                self.settings.audio = "silent"
+                self.forced_silent = True
+                self.event("audio_fallback", reason="screen capture starved with game sound", audio="silent")
             self.write_status("backoff")
             self.sleep_interruptible(wait)
         self.stop_ffmpeg()
@@ -318,6 +332,7 @@ def main():
     ap.add_argument("--stable-seconds", type=float, default=60)
     ap.add_argument("--backoff-base", type=float, default=2)
     ap.add_argument("--backoff-cap", type=float, default=120)
+    ap.add_argument("--dup-ratio", type=float, default=0.5, help="dup_flood above this duplicated-frame share")
     return Supervisor(ap.parse_args()).run()
 
 
