@@ -1,0 +1,134 @@
+# Fair real-game evaluation on FRESH expeditions: every episode relaunches the game, so each
+# one starts in the pod. Compares trained checkpoints with an untrained policy of the same
+# architecture (the baseline), same steps, same seeds. Summary numbers only in the public
+# log; no footage. Requested by committing train-requests/eval.json:
+#   {"episodes": 1-10, "steps": 100-600,
+#    "policies": [{"algo": "maskable", "run_id": "<train-game run id>" | ""  (untrained)}, ...]}
+name: eval-game
+
+on:
+  push:
+    branches: [claude/survival-upgrade]
+    paths: [train-requests/eval.json]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: train-game
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.p.outputs.matrix }}
+      episodes: ${{ steps.p.outputs.episodes }}
+      steps: ${{ steps.p.outputs.steps }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: p
+        run: |
+          python3 - <<'PY'
+          import json, os, re, sys
+          r = json.load(open("train-requests/eval.json"))
+          eps, steps = int(r["episodes"]), int(r.get("steps", 600))
+          if not 1 <= eps <= 10 or not 100 <= steps <= 600: sys.exit("episodes 1-10, steps 100-600")
+          pol = r["policies"]
+          if not 1 <= len(pol) <= 4: sys.exit("1-4 policies")
+          inc = []
+          for p in pol:
+              algo, rid = p["algo"], str(p.get("run_id", ""))
+              if algo not in ("maskable", "recurrent_masked", "recurrent_dynmask"): sys.exit("bad algo")
+              if rid and not re.fullmatch(r"[0-9]+", rid): sys.exit("run_id must be numeric")
+              inc.append({"algo": algo, "run": rid, "label": f"{algo}-{rid or 'untrained'}",
+                          "artifact": f"game-model-{algo}-{rid}" if rid else ""})
+          if len({i["label"] for i in inc}) != len(inc): sys.exit("duplicate policy")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"matrix={json.dumps({'include': inc})}\nepisodes={eps}\nsteps={steps}\n")
+          print(inc, eps, "episodes x", steps, "steps")
+          PY
+
+  eval:
+    needs: plan
+    runs-on: windows-2025
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      GAME_SHA256: 06864e335eed2cf8dc7faa7eee577297303b800f1e2b51e54bdfe1891744b431
+      PYTHONPATH: ${{ github.workspace }}
+      ALGO: ${{ matrix.algo }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install Python deps
+        run: |
+          python -m pip install -q --index-url https://download.pytorch.org/whl/cpu torch==2.7.1
+          python -m pip install -q -r requirements.txt pillow
+      - name: Fetch private game (secret URL, sha256-verified, outside the workspace)
+        shell: bash
+        env:
+          CU_GAME_URL: ${{ secrets.CU_GAME_URL }}
+        run: |
+          set -euo pipefail
+          [ -n "${CU_GAME_URL:-}" ] || { echo "::error::CU_GAME_URL not set"; exit 1; }
+          dest="$RUNNER_TEMP/game"; mkdir -p "$dest"
+          python - <<'PY'
+          import gdown, os, re, sys
+          u = os.environ["CU_GAME_URL"]
+          m = re.search(r"/d/([A-Za-z0-9_-]{10,})", u) or re.search(r"[?&]id=([A-Za-z0-9_-]{10,})", u)
+          if not m: sys.exit("no Drive file id in CU_GAME_URL")
+          out = gdown.download(id=m.group(1), output=os.path.join(os.environ["RUNNER_TEMP"], "game.zip"), quiet=True)
+          sys.exit(0 if out else "download failed")
+          PY
+          echo "$GAME_SHA256  $RUNNER_TEMP/game.zip" | sha256sum -c -
+          python -c "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None; z.extractall(sys.argv[2])" "$RUNNER_TEMP/game.zip" "$dest"
+          rm -f "$RUNNER_TEMP/game.zip"
+          echo "CU_GAME_SRC=$dest/Casualties Unknown" >> "$GITHUB_ENV"
+      - name: Research copy + BepInEx + bridge (windows/install_bridge.ps1)
+        shell: pwsh
+        run: |
+          & windows\install_bridge.ps1 -Game "$env:CU_GAME_SRC\CasualtiesUnknown.exe" -Dest "$env:RUNNER_TEMP\rc" | Select-Object -Last 1
+          "CU_GAME_EXE=$env:RUNNER_TEMP\rc\CasualtiesUnknown.exe" | Out-File -Append $env:GITHUB_ENV
+      - name: Download the trained checkpoint
+        if: matrix.run != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          run-id: ${{ matrix.run }}
+          github-token: ${{ github.token }}
+          path: runs/model
+      - name: Fresh-expedition episodes (game relaunched for each; stochastic policy, fixed seeds)
+        shell: bash
+        env:
+          CUNEURAL_WATCH: Body,Limb,PlayerCamera,PreRunScript,TutorialHandler
+        run: |
+          set +e +o pipefail
+          m=""
+          if [ -n "${{ matrix.run }}" ]; then
+            m=$(find runs/model -name "${ALGO}_final.zip" | head -1)
+            [ -n "$m" ] || m=$(find runs/model -name "${ALGO}_*.zip" | sort -V | tail -1)
+            [ -n "$m" ] || { echo "::error::no checkpoint in the artifact"; exit 1; }
+            echo "model: $m"
+          fi
+          for i in $(seq 1 ${{ needs.plan.outputs.episodes }}); do
+            python scripts/run_survival.py --config configs/cu-1.0.1-windows-survival.json --mode play --algo "$ALGO" \
+              ${m:+--model "$m"} --seed $((1000 + i)) --steps ${{ needs.plan.outputs.steps }} --seconds 1500 \
+              --game "$CU_GAME_EXE" --run-dir runs/fresh < /dev/null >> fresh_events.jsonl || true
+            taskkill //F //IM CasualtiesUnknown.exe > /dev/null 2>&1 || true
+            sleep 5
+          done
+          python scripts/summarize_events.py fresh_events.jsonl --fresh-only --out runs/fresh/summary.json
+      - name: Upload the summary (numbers only)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fresh-eval-${{ matrix.label }}
+          path: runs/fresh/summary.json
+          retention-days: 30
+          if-no-files-found: warn

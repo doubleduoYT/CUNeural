@@ -1,0 +1,11 @@
+{
+ "episodes": 8,
+ "steps": 600,
+ "policies": [
+  {"algo": "maskable", "run_id": ""},
+  {"algo": "maskable", "run_id": "47720961321"},
+  {"algo": "recurrent_masked", "run_id": "47720961321"},
+  {"algo": "recurrent_dynmask", "run_id": "47720961321"}
+ ],
+ "note": "Is the long dig/fall seen at the start of every fresh expedition learned? 8 fresh expeditions per policy (game relaunched each time, same seeds 1001-1008), trained checkpoints from run 47720961321 against an untrained MaskablePPO policy as the baseline."
+}
