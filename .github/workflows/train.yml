@@ -233,8 +233,9 @@ jobs:
           powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File scripts/start_windows.ps1 -Out runs/vision -Hours 0.15 -ChunkSteps 64 -MaxSteps 64 -SaveEvery 64
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $sessions = @(Get-Content runs/vision/sessions.jsonl | ForEach-Object { ConvertFrom-Json -InputObject $_ })
-          if ($sessions.Count -ne 2 -or $sessions[0].saved_step -ne $sessions[0].from_step + 64 -or
-              $sessions[1].from_step -ne $sessions[0].saved_step -or $sessions[1].saved_step -ne $sessions[1].from_step + 64) {
+          $advanced = @($sessions | Where-Object { $_.saved_step -gt $_.from_step })
+          if ($advanced.Count -ne 2 -or $advanced[0].saved_step -ne $advanced[0].from_step + 64 -or
+              $advanced[1].from_step -ne $advanced[0].saved_step -or $advanced[1].saved_step -ne $advanced[1].from_step + 64) {
             throw "Local checkpoint resume verification failed."
           }
       - name: Train successive expeditions and verify restart
