@@ -68,6 +68,13 @@ Mock (any OS): `python scripts/train_survival.py --config configs/mock-survival.
     - [recurrent_dynmask](https://github.com/doubleduoYT/CUNeural/actions/runs/47662951255/artifacts/16004981750)
     - [recurrent_masked](https://github.com/doubleduoYT/CUNeural/actions/runs/47662951255/artifacts/16004842015)
 
+- Run 47691657074 (rebalanced reward, all three resumed). MaskablePPO, from its job log:
+  - Episode 1: 28 cells, 70 units of distance, and it **dug 56 units down** (21 paid and 96 unpaid blocks).
+  - All 13 later logged episodes: 1 cell, max_dist < 1, 561 of 600 steps stalled, still clicking blocks.
+  - Reading: soft resets keep the same expedition, so every later episode started at the bottom of that pit. The "standing still" in 47662951255 is probably the same trap and not a learned choice; that is not confirmed for 47662951255.
+  - Fix (fd899d2): after 2 trapped episodes in a row (≤1 cell, max_dist < 1), training checkpoints, relaunches the game (a fresh expedition) and resumes. The GUI launcher does the same unless the emergency stop was used. The bridge only decides when; nothing moves the player.
+  - The launcher self-test with this model on the real game passed again.
+
 **Mock tile world, mining curriculum** (`scripts/compare_report.py`)
 - Setup: 400k steps, stochastic evaluation on 8 held-out seeds, gate left_start≥0.7 and passed_mined≥1.
 - 4-level curriculum, by arm:
@@ -97,7 +104,22 @@ Mock (any OS): `python scripts/train_survival.py --config configs/mock-survival.
   - **Strongest single checkpoint for retention:** MaskablePPO seed 1, the only policy with a measured pass on all 5 levels.
   - The all-level retention of the recurrent arms is still unmeasured. Phase 2 measures it.
 - Main problem found: **collapse after promotion**. 7 of 15 learned runs ended in a do-nothing policy that stays in the start chamber (cells 7.25, mined 0, stalled), even with 25 % replay, and forgot levels they had passed.
-- **Phase 2** (run 47669611472): every arm resumes on the 7-level curriculum (adds the climb-then-mine level 6 and the mixed level 7) up to 10M steps. recurrent_dynmask starts fresh and is compared at equal step counts. Each arm also records a labelled mock video.
+- **Phase 2** (run 47684121229; the first attempt 47669611472 was cancelled because it ran stale code): every arm resumes on the 7-level curriculum, which adds the climb-then-mine level 6 and the mixed level 7, with a 10M-step budget. recurrent_dynmask starts fresh. Regression guard: after 5 evaluations in a row with nothing left or mined, the arm drops a level.
+  - The recurrent arms were time-boxed again (about 160 steps/s). Measured progression:
+
+| arm | furthest level per seed | steps to reach level 7 | at the end (left_start at the current level) | final all-level eval |
+| --- | --- | --- | --- | --- |
+| random | – | – | – | nothing solved |
+| PPO | 4 / 3 / 3 | – | stuck; seed 0 sat on level 4 from 5M to 10M steps | seed 0: L1 only; seed 2: L1–3 (0.875), L5 and L7 (0.375) |
+| MaskablePPO | 4 / 7 / 5 | 8.5M (seed 1) | seed 1 at L7 | seed 1: L1–3 and L6 = 1.0, L7 0.625, L5 0.5, L4 0; seeds 0 and 2 keep L1–2 only |
+| MaskablePPO + RND | 5 / 6 / 5 | – | 0.0 / 0.5 / 0.0; seeds 0 and 2 were demoted once (collapse) | seed 2: almost nothing |
+| RecurrentPPO | 7 / 5 / 7 | 3.2M, 3.3M | L7 1.0 (seed 0), L5 0.5, L7 0.0 (seed 2) | time-boxed (5.5–5.8M) |
+| Recurrent + static mask | 6 / 7 / 7 | 2.9M, 3.3M | L6 0.5; **L7 1.0 and 0.875**, mining about 8 blocks per escape | time-boxed (5.7–6.8M) |
+| **Recurrent + per-step mask (dynmask), fresh** | **6 / 7 / 6** | **2.4M** (seed 1) | L6 0.5, L7 1.0, L6 0.5 | time-boxed (2.6–5.0M) |
+
+  - Reading, mock only: **memory matters on the harder levels.** 5 of 9 recurrent runs reached level 7, against 1 of 9 feed-forward runs, with less than half the steps. recurrent_dynmask, starting from zero, cleared levels 1–4 within 0.2–1.3M steps and reached level 7 fastest. Recurrent + static mask is still the most consistent across seeds.
+  - Fairness caveat: the recurrent arms stopped at 2.6–6.8M steps against 10M for the others, and none of them got the all-level evaluation (retention is unmeasured). Fixed in 8cb07d2: a time-boxed arm now also runs the all-level evaluation. Phase 3 (run 47717034576) continues the recurrent and RND arms to the same 10M steps under the same rules.
+  - New guard, `--stuck-after N` (ed3cf9a): demote after N evaluations without leaving the chamber. PPO seed 0's stagnation never tripped the collapse guard because it mined a little. It stays off in phase 3 so all arms keep one protocol, and will be tested separately.
 - Recurrent + mask: SB3-Contrib has no single algorithm for this. `cuneural/reduced.py` removes the statically masked sub-actions exactly, so RecurrentPPO only sees allowed actions.
 
 ## What is NOT done / not verified (honest list)
